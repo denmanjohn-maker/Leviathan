@@ -45,11 +45,11 @@ cmake --build build --config Release
 Artefacts land in `build/Leviathan_artefacts/Release/` (`AU/`, `VST3/`, `Standalone/`). To install:
 
 ```bash
-cp -R build/Leviathan_artefacts/Release/AU/Leviathan.component ~/Library/Audio/Plug-Ins/Components/
+mkdir -p ~/Library/Audio/Plug-Ins/Components && cp -R build/Leviathan_artefacts/Release/AU/Leviathan.component ~/Library/Audio/Plug-Ins/Components/
 ```
 
 ```bash
-cp -R build/Leviathan_artefacts/Release/VST3/Leviathan.vst3 ~/Library/Audio/Plug-Ins/VST3/
+mkdir -p ~/Library/Audio/Plug-Ins/VST3 && cp -R build/Leviathan_artefacts/Release/VST3/Leviathan.vst3 ~/Library/Audio/Plug-Ins/VST3/
 ```
 
 macOS is the only supported and released platform. The code still compiles on Linux, which is used only for
