@@ -1,0 +1,76 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include "Dsp.h"
+
+class LeviathanProcessor final : public juce::AudioProcessor,
+                                 private juce::Timer
+{
+public:
+    LeviathanProcessor();
+    ~LeviathanProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout&) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    using juce::AudioProcessor::processBlock;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Leviathan"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.1; }
+    juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
+
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram; }
+    void setCurrentProgram (int) override;
+    const juce::String getProgramName (int) override;
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock&) override;
+    void setStateInformation (const void*, int) override;
+
+    // Cabinet slots: 0 = A, 1 = B.
+    void setUserIR (int slot, const juce::File&);
+    juce::File getUserIR (int slot) const { return userIR[(size_t) slot]; }
+    static int userCabIndex() { return (int) lev::cabVoicings().size(); }
+
+    juce::AudioProcessorValueTreeState apvts;
+    std::atomic<float> outputLevel { 0.0f };   // for the tube glow
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+    void timerCallback() override;
+    void loadCab (int slot);
+    void processChunk (float* const* io, int numCh, int n);
+    float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
+
+    juce::AudioParameterBool* bypassParam = nullptr;
+    int currentProgram = 0;
+
+    double sampleRate = 48000.0;
+    int maxBlock = 512;
+
+    std::array<lev::Gate, 2> gates;
+    std::array<lev::AmpCore, 2> cores;
+    std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;   // 2x, 4x, 8x
+    int activeFactorIndex = -1;   // 0 = off, 1..3 = oversamplers[i-1]
+
+    std::array<juce::dsp::Convolution, 2> cabs;
+    std::array<std::array<lev::Biquad, 2>, 2> cabRes;     // [slot][channel]
+    std::array<lev::Biquad, 2> punchLow, punchHigh;
+    lev::Widener widener;
+    juce::AudioBuffer<float> work, cabB;
+    juce::SmoothedValue<float> inGain, outGain, cabLevel, cabMix;
+
+    std::array<juce::File, 2> userIR;
+    std::array<int, 2> loadedCab { -1, -1 };
+    std::array<std::atomic<bool>, 2> cabDirty;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LeviathanProcessor)
+};
