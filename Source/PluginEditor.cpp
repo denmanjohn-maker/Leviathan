@@ -146,14 +146,16 @@ void LeviathanLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, in
 
     g.setColour (panelText.withAlpha (0.8f));
     g.setFont (labelFont (juce::jmax (7.0f, r * 0.24f)));
-    for (int i = 0; i <= 10; ++i)
+    // Large knobs carry the full 0-11 scale of their parameter; small ones just get ten divisions.
+    const int steps = numbered ? 11 : 10;
+    for (int i = 0; i <= steps; ++i)
     {
-        const float a = startAngle + (float) i / 10.0f * (endAngle - startAngle);
+        const float a = startAngle + (float) i / (float) steps * (endAngle - startAngle);
         const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
-        g.drawLine ({ c + dir * tickIn, c + dir * tickOut }, i % 5 == 0 ? 1.4f : 0.8f);
+        g.drawLine ({ c + dir * tickIn, c + dir * tickOut }, (numbered || i % 5 == 0) ? 1.2f : 0.8f);
         if (numbered)
-            g.drawText (juce::String (i == 10 ? 11 : i),   // this one goes to eleven
-                        juce::Rectangle<float> (14.0f, 10.0f).withCentre (c + dir * (r * 0.87f)), juce::Justification::centred);
+            g.drawText (juce::String (i), juce::Rectangle<float> (14.0f, 10.0f).withCentre (c + dir * (r * 0.87f)),
+                        juce::Justification::centred);
     }
 
     // Chicken-head knob: round skirt with a tapered pointer
