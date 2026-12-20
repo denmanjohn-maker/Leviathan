@@ -1,6 +1,6 @@
 # Leviathan
 
-A high-gain guitar amplifier plugin (VST3 / AU / Standalone) built with [JUCE](https://juce.com).
+A high-gain guitar amplifier plugin for macOS (AU / VST3 / Standalone, universal Apple Silicon + Intel) built with [JUCE](https://juce.com).
 All DSP and artwork is original and generated in code: no sampled impulse responses, no bitmap assets.
 
 ![Front panel](docs/front.png)
@@ -32,7 +32,7 @@ The overdrive, preamp and power amp run oversampled (1x / 2x / 4x / 8x).
 
 ## Build
 
-Requires CMake 3.22+ and a C++17 compiler. JUCE 8.0.4 is fetched automatically.
+Requires macOS 10.15+, Xcode command line tools and CMake 3.22+. JUCE 8.0.4 is fetched automatically.
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -42,13 +42,18 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-Artefacts land in `build/Leviathan_artefacts/Release/` (`VST3/`, `AU/` on macOS, `Standalone/`).
-
-Linux additionally needs:
+Artefacts land in `build/Leviathan_artefacts/Release/` (`AU/`, `VST3/`, `Standalone/`). To install:
 
 ```bash
-sudo apt-get install libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libxcomposite-dev libxrender-dev libgl1-mesa-dev
+cp -R build/Leviathan_artefacts/Release/AU/Leviathan.component ~/Library/Audio/Plug-Ins/Components/
 ```
+
+```bash
+cp -R build/Leviathan_artefacts/Release/VST3/Leviathan.vst3 ~/Library/Audio/Plug-Ins/VST3/
+```
+
+macOS is the only supported and released platform. The code still compiles on Linux, which is used only for
+headless development testing.
 
 ## Test
 
