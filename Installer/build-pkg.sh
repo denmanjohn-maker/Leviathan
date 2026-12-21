@@ -43,7 +43,8 @@ component() {
     local plist="$work/$key.plist" i=0
     pkgbuild --analyze --root "$root" "$plist" >/dev/null
     while /usr/libexec/PlistBuddy -c "Print :$i" "$plist" >/dev/null 2>&1; do
-        /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$plist"
+        /usr/libexec/PlistBuddy -c "Set :$i:BundleIsRelocatable false" "$plist" 2>/dev/null \
+            || /usr/libexec/PlistBuddy -c "Add :$i:BundleIsRelocatable bool false" "$plist"   # plug-in bundles come without the key
         i=$((i + 1))
     done
 
