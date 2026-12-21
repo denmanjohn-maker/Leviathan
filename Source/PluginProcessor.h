@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_dsp/juce_dsp.h>
 #include "Dsp.h"
+#include "Effects.h"
 
 class LeviathanProcessor final : public juce::AudioProcessor,
                                  private juce::Timer
@@ -23,7 +24,7 @@ public:
     const juce::String getName() const override { return "Leviathan"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 0.1; }
+    double getTailLengthSeconds() const override { return 10.0; }   // reverb tail
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
 
     int getNumPrograms() override;
@@ -42,7 +43,8 @@ public:
     static int userCabIndex() { return (int) lev::cabVoicings().size(); }
 
     juce::AudioProcessorValueTreeState apvts;
-    std::atomic<float> outputLevel { 0.0f };   // for the tube glow
+    std::atomic<float> outputLevel { 0.0f };     // drives the glow in the UI
+    std::atomic<float> gateReduction { 1.0f };   // suppressor gain, 1 = open, for its meter
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -57,7 +59,11 @@ private:
     double sampleRate = 48000.0;
     int maxBlock = 512;
 
-    std::array<lev::Gate, 2> gates;
+    std::array<lev::Suppressor, 2> suppressors;
+    std::array<lev::Overdrive, 2> overdrives;
+    std::array<lev::Phaser, 2> phaserPre, phaserPost;   // before the amp (oversampled) / after the cabinet
+    lev::Reverb reverb;
+    bool reverbWasOn = false;
     std::array<lev::AmpCore, 2> cores;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;   // 2x, 4x, 8x
     int activeFactorIndex = -1;   // 0 = off, 1..3 = oversamplers[i-1]

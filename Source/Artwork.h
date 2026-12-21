@@ -96,7 +96,7 @@ inline void tolexGrain (juce::Graphics& g, juce::Rectangle<float> area, juce::in
 // Silver dry-brushing: short strokes of a nearly dry, splayed bristle brush. Each stroke is a
 // handful of parallel hairlines that break up and fade as the paint runs out.
 inline void dryBrush (juce::Graphics& g, juce::Rectangle<float> area, juce::int64 seed, float strength,
-                      float angle = 0.0f, float scale = 1.0f)
+                      float angle = 0.0f, float scale = 1.0f, float toneLo = 0.5f, float toneHi = 0.92f)
 {
     juce::Random rnd (seed);
     const int n = (int) (area.getWidth() * area.getHeight() * 0.0035f * strength / (scale * scale));
@@ -109,7 +109,7 @@ inline void dryBrush (juce::Graphics& g, juce::Rectangle<float> area, juce::int6
         const juce::Point<float> dir (std::cos (a), std::sin (a)), perp (-dir.y, dir.x);
         const int bristles = 3 + rnd.nextInt (6);
         const float baseAlpha = juce::jmin (0.5f, (0.05f + 0.17f * rnd.nextFloat()) * juce::jmin (1.6f, 0.6f + strength * 0.5f));
-        const auto tone = juce::Colour::greyLevel (0.5f + 0.42f * rnd.nextFloat());
+        const auto tone = juce::Colour::greyLevel (toneLo + (toneHi - toneLo) * rnd.nextFloat());
 
         for (int b = 0; b < bristles; ++b)
         {
@@ -158,59 +158,10 @@ inline void glowPentagram (juce::Graphics& g, juce::Point<float> c, float r, flo
 }
 
 //==============================================================================
-inline void flameTongue (juce::Graphics& g, juce::Point<float> base, float w, float h, float sway,
-                         juce::Colour inner, juce::Colour outer)
-{
-    const juce::Point<float> tip (base.x + sway, base.y - h);
-    juce::Path f;
-    f.startNewSubPath (base.x - w * 0.5f, base.y);
-    f.quadraticTo (base.x - w * 0.6f + sway * 0.25f, base.y - h * 0.5f, tip.x, tip.y);
-    f.quadraticTo (base.x + w * 0.6f + sway * 0.55f, base.y - h * 0.45f, base.x + w * 0.5f, base.y);
-    f.closeSubPath();
-    g.setGradientFill ({ inner, base.x, base.y, outer, tip.x, tip.y, false });
-    g.fillPath (f);
-}
-
-// A row of flames rising from the given points. `height` is the tallest tongue.
-inline void flames (juce::Graphics& g, const std::vector<juce::Point<float>>& origins, float height, float width,
-                    float time, float intensity)
-{
-    for (int pass = 0; pass < 2; ++pass)   // 0: deep red body, 1: yellow heart
-        for (size_t i = (size_t) pass; i < origins.size(); i += (size_t) (pass + 1))
-        {
-            const auto o = origins[i];
-            const float k = 6.0f / width;   // noise frequency follows the flame size
-            const float n1 = noise (o.x * 0.09f * k, time * 3.0f + (float) pass * 3.7f);
-            const float n2 = noise (o.x * 0.02f * k + 9.0f, time * 0.9f);
-            const float h = height * (0.2f + 0.8f * n1) * (0.35f + 0.65f * n2) * (pass == 0 ? 1.0f : 0.5f);
-            const float sway = (noise (o.x * 0.03f * k + 50.0f, time * 1.7f) - 0.5f) * h * 0.7f;
-            if (pass == 0)
-                flameTongue (g, o, width, h, sway, juce::Colour (0xffff5210).withAlpha (0.42f * intensity),
-                             juce::Colour (0xff900000).withAlpha (0.0f));
-            else
-                flameTongue (g, o.translated (0.0f, width * 0.4f), width * 0.7f, h, sway,
-                             juce::Colour (0xffffd866).withAlpha (0.55f * intensity), juce::Colour (0xffff6a00).withAlpha (0.0f));
-        }
-}
-
-inline void embers (juce::Graphics& g, juce::Rectangle<float> area, int count, float size, float time, float intensity)
-{
-    for (int i = 0; i < count; ++i)
-    {
-        const float speed = 0.25f + 0.35f * hash2 (i, 3), phase = std::fmod (time * speed + hash2 (i, 7), 1.0f);
-        const float x = area.getX() + hash2 (i, 11) * area.getWidth() + std::sin (time * 2.0f + (float) i) * size * 3.0f;
-        const float y = area.getBottom() - phase * area.getHeight();
-        const float d = size * (0.6f + hash2 (i, 5));
-        g.setColour (juce::Colour (0xffffa030).withAlpha ((1.0f - phase) * intensity));
-        g.fillEllipse (x, y, d, d);
-    }
-}
-
-// Lettering that is nearly on fire: molten at the base, charred at the top, flames off the glyph tops.
-class FireText
+// A word set in a typeface and fitted to a rectangle, drawn as worn metal lettering.
+class Lettering
 {
 public:
-    // Fits `text` to the width of `area`, sitting on its bottom edge.
     void build (const juce::String& text, const juce::Font& font, juce::Rectangle<float> area)
     {
         juce::GlyphArrangement ga;
@@ -219,66 +170,49 @@ public:
         ga.createPath (path);
         const auto b = path.getBounds();
         const float s = juce::jmin (area.getWidth() / b.getWidth(), area.getHeight() / b.getHeight());
-        path.applyTransform (juce::AffineTransform::translation (-b.getX(), -b.getBottom()).scaled (s)
-                                 .translated (area.getCentreX() - b.getWidth() * s * 0.5f, area.getBottom()));
-        bounds = path.getBounds();
-
-        origins.clear();
-        for (float x = bounds.getX() + 1.0f; x < bounds.getRight(); x += 3.0f)
-            for (float y = bounds.getY() + 0.5f; y < bounds.getY() + bounds.getHeight() * 0.7f; y += 1.5f)
-                if (path.contains (x, y))
-                {
-                    origins.push_back ({ x, y + 2.0f });
-                    break;
-                }
+        path.applyTransform (juce::AffineTransform::translation (-b.getCentreX(), -b.getCentreY()).scaled (s)
+                                 .translated (area.getCentreX(), area.getCentreY()));
     }
 
-    void drawLetters (juce::Graphics& g) const
+    void drawPlain (juce::Graphics& g, juce::Colour c) const
     {
-        juce::ColourGradient fill (juce::Colour (0xfffff3c0), 0.0f, bounds.getBottom(), juce::Colour (0xff1c0502), 0.0f, bounds.getY(), false);
-        fill.addColour (0.22, juce::Colour (0xffffb020));
-        fill.addColour (0.5, juce::Colour (0xfff04a08));
-        fill.addColour (0.8, juce::Colour (0xff8c0c04));
-        g.setGradientFill (fill);
+        g.setColour (c);
         g.fillPath (path);
-        g.setColour (juce::Colour (0xff2a0700));
-        g.strokePath (path, juce::PathStrokeType (0.7f));
     }
 
-    void draw (juce::Graphics& g, float time, float intensity) const
+    // Brushed silver with a bevel and scuffs. `scale` is the size of the brush marks.
+    void drawSilver (juce::Graphics& g, juce::int64 seed, float scale = 1.0f) const
     {
-        const float h = bounds.getHeight();
-        g.setGradientFill ({ juce::Colour (0xffff5a10).withAlpha (0.22f * intensity), bounds.getCentreX(), bounds.getCentreY(),
-                             juce::Colour (0xffff5a10).withAlpha (0.0f), bounds.getCentreX(), bounds.getCentreY() - h * 1.9f, true });
-        g.fillEllipse (bounds.expanded (h * 0.9f, h * 1.6f));
+        const auto b = path.getBounds();
+        g.setColour (juce::Colours::black.withAlpha (0.85f));
+        g.fillPath (path, juce::AffineTransform::translation (2.0f * scale, 3.0f * scale));
 
-        g.saveState();   // black drop shadow so the letters read against anything
-        g.setColour (juce::Colours::black.withAlpha (0.7f));
-        g.fillPath (path, juce::AffineTransform::translation (1.5f, 2.0f));
+        juce::ColourGradient metal (juce::Colour (0xfff2f3f5), 0.0f, b.getY(), juce::Colour (0xff5b5e64), 0.0f, b.getBottom(), false);
+        metal.addColour (0.45, juce::Colour (0xffb9bcc2));
+        metal.addColour (0.55, juce::Colour (0xff8d9097));
+        g.setGradientFill (metal);
+        g.fillPath (path);
+
+        g.saveState();
+        g.reduceClipRegion (path);
+        dryBrush (g, b.expanded (4.0f), seed, 5.0f, 0.06f, scale, 0.0f, 0.25f);        // dark wear
+        dryBrush (g, b.expanded (4.0f), seed + 1, 3.0f, -0.1f, scale, 0.85f, 1.0f);    // bright scuffs
         g.restoreState();
 
-        flames (g, origins, h * 2.1f, 8.0f, time, intensity);
-        drawLetters (g);
-
-        // Small flames licking over the charred tops
-        std::vector<juce::Point<float>> lick;
-        for (size_t i = 1; i < origins.size(); i += 3)
-            lick.push_back (origins[i].translated (0.0f, h * 0.12f));
-        flames (g, lick, h * 0.6f, 5.0f, time + 4.0f, intensity * 0.8f);
-
-        embers (g, bounds.expanded (6.0f, 0.0f).withTop (bounds.getY() - h * 1.6f), 18, 1.6f, time, intensity);
+        g.setColour (juce::Colours::white.withAlpha (0.45f));
+        g.strokePath (path, juce::PathStrokeType (0.6f * scale), juce::AffineTransform::translation (-0.5f * scale, -0.6f * scale));
+        g.setColour (juce::Colour (0xff1a1b1d));
+        g.strokePath (path, juce::PathStrokeType (0.7f * scale));
     }
 
-    juce::Rectangle<float> getBounds() const { return bounds; }
+    juce::Rectangle<float> getBounds() const { return path.getBounds(); }
 
 private:
     juce::Path path;
-    juce::Rectangle<float> bounds;
-    std::vector<juce::Point<float>> origins;
 };
 
 //==============================================================================
-// Dock / Finder icon: a dry-brushed black tile with the glowing pentagram over a bed of flames.
+// Dock / Finder icon: a dry-brushed black tile with the glowing pentagram.
 inline void drawAppIcon (juce::Graphics& g, float size)
 {
     const float u = size / 1024.0f;
@@ -305,29 +239,12 @@ inline void drawAppIcon (juce::Graphics& g, float size)
     g.setGradientFill ({ juce::Colours::white.withAlpha (0.10f), 0.0f, tile.getY(),
                          juce::Colours::black.withAlpha (0.45f), 0.0f, tile.getBottom(), false });
     g.fillRect (tile);
-
-    // Fire along the bottom
     g.restoreState();
 
-    const juce::Point<float> c (512.0f * u, 452.0f * u);
+    const juce::Point<float> c (512.0f * u, 512.0f * u);
     g.setColour (juce::Colours::black.withAlpha (0.6f));
-    g.fillEllipse (juce::Rectangle<float> (560.0f * u, 560.0f * u).withCentre (c));
-    glowPentagram (g, c, 250.0f * u, 1.0f);
-
-    g.saveState();
-    g.reduceClipRegion (shape);
-    g.setGradientFill ({ juce::Colour (0xffff4a08).withAlpha (0.6f), 0.0f, tile.getBottom(),
-                         juce::Colour (0xffff4a08).withAlpha (0.0f), 0.0f, tile.getBottom() - 260.0f * u, false });
-    g.fillRect (tile);
-    for (int row = 0; row < 2; ++row)
-    {
-        std::vector<juce::Point<float>> origins;
-        for (float x = tile.getX() - 20.0f * u + (float) row * 17.0f * u; x < tile.getRight() + 20.0f * u; x += 34.0f * u)
-            origins.push_back ({ x, tile.getBottom() + 30.0f * u });
-        flames (g, origins, (row == 0 ? 640.0f : 420.0f) * u, 110.0f * u, 1.3f + (float) row * 5.0f, 1.0f);
-    }
-    embers (g, tile.reduced (40.0f * u).withTrimmedTop (180.0f * u), 26, 9.0f * u, 2.1f, 0.9f);
-    g.restoreState();
+    g.fillEllipse (juce::Rectangle<float> (600.0f * u, 600.0f * u).withCentre (c));
+    glowPentagram (g, c, 270.0f * u, 1.0f);
 
     // Brushed silver rim
     g.setGradientFill ({ juce::Colour (0xffe6e8ec), tile.getX(), tile.getY(), juce::Colour (0xff3a3c40), tile.getRight(), tile.getBottom(), false });

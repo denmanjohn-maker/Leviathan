@@ -85,52 +85,11 @@ struct Biquad
 };
 
 //==============================================================================
-// Noise gate with hysteresis and hold. amount 0 = off.
-struct Gate
-{
-    void prepare (float sampleRate) { fs = sampleRate; env = 0.0f; gain = 1.0f; holdCount = 0; open = true; }
-
-    void setAmount (float amount)
-    {
-        enabled = amount > 0.001f;
-        openThresh = dbToGain (-80.0f + 50.0f * amount);
-        closeThresh = openThresh * 0.5f;
-    }
-
-    void process (float* x, int n)
-    {
-        if (! enabled) { gain = 1.0f; return; }
-
-        const float envRel = std::exp (-1.0f / (0.010f * fs));
-        const float att = 1.0f - std::exp (-1.0f / (0.001f * fs));
-        const float rel = 1.0f - std::exp (-1.0f / (0.060f * fs));
-        const int holdSamples = (int) (0.030f * fs);
-
-        for (int i = 0; i < n; ++i)
-        {
-            const float a = std::abs (x[i]);
-            env = a > env ? a : a + envRel * (env - a);
-
-            if (env > openThresh)       { open = true; holdCount = holdSamples; }
-            else if (env < closeThresh) { if (holdCount > 0) --holdCount; else open = false; }
-
-            const float target = open ? 1.0f : 0.0f;
-            gain += (target - gain) * (open ? att : rel);
-            x[i] *= gain;
-        }
-    }
-
-    float fs = 48000.0f, env = 0.0f, gain = 1.0f, openThresh = 0.0f, closeThresh = 0.0f;
-    int holdCount = 0;
-    bool open = true, enabled = false;
-};
-
-//==============================================================================
 struct AmpParams
 {
     float gain = 0.6f, bass = 0.5f, mid = 0.5f, treble = 0.5f, master = 0.5f, presence = 0.5f, depth = 0.5f;
     float bias = 0.5f, sag = 0.3f, feedback = 0.5f, snarl = 0.3f;   // all 0..1
-    bool punish = false, boost = false, low = false, mod = false, powerAmp = true;
+    bool mod = false, powerAmp = true;
     int tube = 0;   // 0 = 6L6, 1 = EL34, 2 = KT88
 };
 
@@ -145,7 +104,7 @@ inline float triode (float x, float bias)
 inline float softplus (float x) { return x > 12.0f ? x : std::log1p (std::exp (x)); }
 
 //==============================================================================
-// One mono amplifier: overdrive -> 4 cascaded gain stages -> tone stack -> push-pull power amp.
+// One mono amplifier: 4 cascaded gain stages -> tone stack -> push-pull power amp.
 // Runs at the oversampled rate; call update() once per block and process() per sample.
 class AmpCore
 {
@@ -153,7 +112,7 @@ public:
     void prepare (float sampleRate)
     {
         fs = sampleRate;
-        for (auto* f : { &odHp, &odDryHp, &odLp, &inHp, &c1, &c2, &c3, &l2, &l4, &xfHp })
+        for (auto* f : { &inHp, &c1, &c2, &c3, &l2, &l4, &xfHp })
             f->reset();
         for (auto* b : { &snarlEq, &bassEq, &midEq, &trebleEq, &presEq, &depthEq, &tubeEq1, &tubeEq2, &xfLp })
             b->reset();
@@ -162,17 +121,13 @@ public:
         smooth = 1.0f - std::exp (-1.0f / (0.02f * fs));
         sagAtt = 1.0f - std::exp (-1.0f / (0.004f * fs));
         sagRel = 1.0f - std::exp (-1.0f / (0.150f * fs));
+        gateSm = 1.0f;
+        gateSmooth = 1.0f - std::exp (-1.0f / (0.0003f * fs));
     }
 
     void update (const AmpParams& p)
     {
         prm = p;
-
-        // Overdrive
-        odHp.setCutoff (fs, p.low ? 190.0f : 720.0f);
-        odDryHp.setCutoff (fs, p.low ? 45.0f : 150.0f);
-        odLp.setCutoff (fs, 5200.0f);
-        odLevel = dbToGain (p.boost ? 16.0f : 6.0f);
 
         // Preamp coupling / Miller filters. "Mod" loosens the low end and darkens the top.
         inHp.setCutoff (fs, 55.0f);
@@ -222,17 +177,11 @@ public:
         xfLp.lowpass (fs, 9500.0f, 0.6f);
     }
 
-    float process (float x)
+    // `gate` is the noise suppressor's gain, applied here after the preamp where the hiss is.
+    float process (float x, float gate = 1.0f)
     {
         gainSm += (gainTarget - gainSm) * smooth;
         masterSm += (masterTarget - masterSm) * smooth;
-
-        // --- Overdrive: clipped highs summed with a tightened dry path
-        if (prm.punish)
-        {
-            const float clipped = std::tanh (odHp.hp (x) * 30.0f) * 0.35f;
-            x = odLp.lp (odDryHp.hp (x) + clipped) * odLevel;
-        }
 
         // --- Preamp
         x = inHp.hp (x);
@@ -243,6 +192,8 @@ public:
         if (prm.mod)
             x = std::tanh (x * 1.8f) * 0.8f;   // extra clipping stage
         x = l4.lp (triode (x * 3.0f, -0.05f));
+        gateSm += (gate - gateSm) * gateSmooth;
+        x *= gateSm;
 
         // --- Tone stack
         x = trebleEq.process (midEq.process (bassEq.process (x))) * 0.5f;
@@ -270,11 +221,11 @@ public:
 private:
     AmpParams prm;
     float fs = 48000.0f;
-    OnePole odHp, odDryHp, odLp, inHp, c1, c2, c3, l2, l4, xfHp;
+    OnePole inHp, c1, c2, c3, l2, l4, xfHp;
     Biquad snarlEq, bassEq, midEq, trebleEq, presEq, depthEq, tubeEq1, tubeEq2, xfLp;
-    float odLevel = 1.0f, gainTarget = 1.0f, masterTarget = 1.0f, gainSm = -1.0f, masterSm = -1.0f, smooth = 1.0f;
+    float gainTarget = 1.0f, masterTarget = 1.0f, gainSm = -1.0f, masterSm = -1.0f, smooth = 1.0f;
     float powerDrive = 1.0f, crossover = 0.0f, headroom = 1.0f, knee = 2.0f;
-    float sagEnv = 0.0f, sagAtt = 1.0f, sagRel = 1.0f;
+    float sagEnv = 0.0f, sagAtt = 1.0f, sagRel = 1.0f, gateSm = 1.0f, gateSmooth = 1.0f;
 };
 
 //==============================================================================

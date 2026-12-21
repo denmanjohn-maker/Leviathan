@@ -1,27 +1,40 @@
 # Leviathan
 
 A high-gain guitar amplifier plugin for macOS (AU / VST3 / Standalone, universal Apple Silicon + Intel) built with [JUCE](https://juce.com).
-All DSP and artwork is original and generated in code: no sampled impulse responses, no bitmap assets.
+All DSP and artwork is original and generated in code: no sampled impulse responses, no bitmap assets. The
+title typeface is UnifrakturMaguntia, bundled under the SIL Open Font License (`Resources/UnifrakturMaguntia-OFL.txt`).
 
-![Front panel](docs/front.png)
-![Rear panel](docs/rear.png)
+![Amp front](docs/front.png)
+![Pedals](docs/pedals.png)
+![Amp rear](docs/rear.png)
 
 ## Signal chain
 
 ```
-Input -> Gate -> [Punish overdrive (+10dB, +Low)] -> 4-stage triode preamp (Snarl, Mod)
-      -> Bass / Middle / Treble -> push-pull power amp (6L6 / EL34 / KT88, Bias, Sag, Feedback,
-         Presence, Depth, Master) -> [Punch] -> Cabinet A/B blend (Resonance, Amplitude, IR bypass)
-      -> Mono / Stereo / Wide -> Output
+Input -> Suppressor (detector on the dry guitar) -> [Overdrive] -> [Phaser, Pre Amp position]
+      -> 4-stage triode preamp (Snarl, Mod) -> Suppressor second stage -> Bass / Middle / Treble
+      -> push-pull power amp (6L6 / EL34 / KT88, Bias, Sag, Feedback, Presence, Depth, Master) -> [Punch]
+      -> Cabinet A/B blend (Resonance, Amplitude, IR bypass) -> Mono / Stereo / Wide
+      -> [Phaser, Post Cab position] -> [Reverb] -> Output
 ```
 
-The overdrive, preamp and power amp run oversampled (1x / 2x / 4x / 8x).
+The overdrive, pre-amp phaser, preamp and power amp run oversampled (1x / 2x / 4x / 8x).
 
-| Panel  | Controls |
+| Page (AMP / REAR / FX) | Controls |
 |--------|----------|
-| Front  | Preamp, Bass, Middle, Treble, Master, Presence, Depth, Standby (bypass) |
-| Rear   | Mod, Punish, +10dB, +Low, Gate, Power Tubes, Bias, Sag, Feedback, Snarl, Amplitude, Cabinet A/B + Mix, Resonance A/B, Load IR, IR Bypass |
-| Bottom | Presets, panel flip, Input, Output, Mono/Stereo/Wide, Oversampling, Punch, Power Amp |
+| Amp front | Preamp, Bass, Middle, Treble, Master, Presence, Depth, Standby (bypass) |
+| Amp rear  | Mod, Power Tubes, Bias, Sag, Feedback, Snarl, Amplitude, Cabinet A/B + Mix, Resonance A/B, Load IR, IR Bypass |
+| Pedals (FX) | Suppressor, Overdrive, Phaser, Reverb (below) |
+| Bottom bar | Presets, page selector, Input, Output, Mono/Stereo/Wide, Oversampling, Punch, Power Amp |
+
+## Pedals
+
+| Pedal | Controls | What it does |
+|---|---|---|
+| Suppressor | Threshold, Decay (5-500 ms), Mode, reduction meter | Listens to the dry guitar and closes both before the pedals and after the preamp, so it shuts fast on palm-muted stops without eating sustain. **Gate** is hard with a short hold for staccato riffing; **Suppress** is a soft downward expander for leads. |
+| Overdrive | Drive, Tone, Level, Voice, +10dB, +Low | **Mid Hump**: classic mid-boosting tightener. **Tight**: steep low cut and flat mids for low tunings. **Chainsaw**: two clipping stages into a dimed low/mid EQ, the Swedish buzzsaw. **Rodent**: op-amp hard clipping with a darkening filter. |
+| Phaser | Rate, Depth, Feedback, Mix, 4 or 8 stages, Pre Amp / Post Cab | All-pass phaser. Pre Amp is the classic placement in front of the gain; Post Cab is cleaner and moves in stereo. |
+| Reverb | Mix, Decay, Pre-Delay, Tone, Room / Plate / Hall / Cathedral | Stereo feedback-delay-network reverb with modulated lines and a low cut on its input so palm mutes stay clear. |
 
 - **Cabinets**: eight built-in voicings are synthesised at load time (`lev::makeCabIR` in `Source/Dsp.h`).
   Each slot can instead load your own IR file (`LOAD IR`). `IR BYPASS` disables the cabinet section so an
@@ -32,7 +45,7 @@ The overdrive, preamp and power amp run oversampled (1x / 2x / 4x / 8x).
 
 ## Presets
 
-Sixteen genre presets plus Default, grouped by genre in the preset menu. The names are allusive; the table says
+Twenty presets plus Default, grouped by genre in the preset menu. The names are allusive; the table says
 whose tone each one is aiming at. They are voiced from what is publicly known about those rigs, not matched by
 ear against the records, so treat them as starting points.
 
@@ -50,10 +63,14 @@ ear against the records, so treat them as starting points.
 | Metalcore | Parkway Breakdown | Parkway Drive | Huge lows, KT88, 8x10 blended in |
 | Metalcore | Lamb Groove | Lamb of God | Dry mid-heavy groove, less gain than it sounds |
 | Metalcore | Modern Djentle | Architects, modern low tunings | Very tight, hard gate, stereo |
-| Death metal | Swedish Chainsaw | Entombed, Dismember | Everything dimed into a boosted overdrive |
+| Death metal | Swedish Chainsaw | Entombed, Dismember | Chainsaw pedal dimed into a mid-heavy amp |
 | Death metal | Florida Scoop | Death, Morbid Angel | Scooped, saggy, old-school |
 | Death metal | Cannibal Grind | Cannibal Corpse | Thick low-mid brutality, KT88 |
 | Death metal | Technical Precision | Necrophagist, Obscura | Tight and articulate for fast riffing |
+| Leads & ambient | Altar Lead | Old-school Florida death metal solos | Phased, swirling lead with plate reverb |
+| Leads & ambient | Singing Solo | Melodic lead | Smooth sustain, soft suppressor, plate |
+| Leads & ambient | Cathedral Tremolo | Atmospheric black metal | Tremolo-picked wall under a long dark reverb |
+| Leads & ambient | Void Drone | Doom and drone | Rodent fuzz, slow post-cab phaser, long hall |
 
 ## Build
 
@@ -87,8 +104,9 @@ ctest --test-dir build --output-on-failure
 ```
 
 The smoke test runs audio through every preset, routing mode, oversampling factor and switch, checks for
-non-finite or out-of-range output, verifies the gate and state save/restore, and can render both panels to
-PNG (`LeviathanSmokeTest <output-dir>`).
+non-finite or out-of-range output and state save/restore, and measures the pedals: suppressor hiss rejection and
+chatter, each overdrive voice's frequency response and aliasing, phaser notch count, and reverb decay times
+against their targets. `LeviathanSmokeTest <output-dir>` also renders the three pages and the app icon to PNG.
 
 ## Where to tweak
 
@@ -98,4 +116,5 @@ PNG (`LeviathanSmokeTest <output-dir>`).
 | Cabinet voicings | `lev::cabVoicings()` in `Source/Dsp.h` |
 | Parameters, ranges, presets | `Source/PluginProcessor.cpp` |
 | Layout and drawing | `Source/PluginEditor.cpp` |
-| Shared artwork (dry-brush, pentagrams, fire, app icon) | `Source/Artwork.h` |
+| Suppressor, overdrive, phaser, reverb | `Source/Effects.h` |
+| Shared artwork (dry-brush, pentagrams, lettering, app icon) | `Source/Artwork.h` |

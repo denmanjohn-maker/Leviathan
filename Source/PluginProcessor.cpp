@@ -52,6 +52,8 @@ struct Preset
 
 // Cabinets: 0 Modern, 1 Vintage, 2 Scooped, 3 Dark, 4 Mid Forward, 5 2x12 Open, 6 1x12 Tight, 7 8x10 Deep.
 // Tubes: 0 6L6, 1 EL34, 2 KT88.  Routing: 0 Mono, 1 Stereo, 2 Wide.
+// Overdrive (on with "punish"): odVoice 0 Mid Hump, 1 Tight, 2 Chainsaw, 3 Rodent.  gateMode 0 Gate, 1 Suppress.
+// Reverb type: 0 Room, 1 Plate, 2 Hall, 3 Cathedral.  phaserPos 0 Pre Amp, 1 Post Cab.
 const std::vector<Preset>& presets()
 {
     static const std::vector<Preset> p {
@@ -60,28 +62,28 @@ const std::vector<Preset>& presets()
         // --- Black metal
         { "Black Metal", "Northern Frost",      // raw, thin second-wave buzz
           { { "gain", 7.5f }, { "bass", 3.0f }, { "mid", 3.5f }, { "treble", 8.5f }, { "presence", 8.0f }, { "depth", 3.0f },
-            { "feedback", 0.2f }, { "sag", 0.5f }, { "snarl", 0.5f }, { "cabA", 6 }, { "gate", 0.15f }, { "routing", 2 } } },
+            { "feedback", 0.2f }, { "sag", 0.5f }, { "snarl", 0.5f }, { "cabA", 6 }, { "gate", 0.15f }, { "routing", 2 }, { "gateMode", 1 }, { "reverbOn", 1 }, { "reverbType", 0 }, { "reverbMix", 0.15f } } },
         { "Black Metal", "Blizzard Tremolo",    // tight, scooped, icy
           { { "punish", 1 }, { "gain", 6.5f }, { "bass", 4.5f }, { "mid", 3.0f }, { "treble", 7.5f }, { "presence", 7.0f },
-            { "feedback", 0.55f }, { "cabA", 2 }, { "gate", 0.4f }, { "routing", 2 } } },
+            { "feedback", 0.55f }, { "cabA", 2 }, { "gate", 0.4f }, { "routing", 2 }, { "odDrive", 0.3f }, { "odLevel", 0.7f } } },
         { "Black Metal", "Imperial Night",      // fuller, polished symphonic rhythm
           { { "punish", 1 }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.5f }, { "presence", 6.0f },
-            { "tube", 1 }, { "cabA", 0 }, { "cabB", 1 }, { "cabMix", 0.4f }, { "gate", 0.4f }, { "routing", 2 } } },
+            { "tube", 1 }, { "cabA", 0 }, { "cabB", 1 }, { "cabMix", 0.4f }, { "gate", 0.4f }, { "routing", 2 }, { "reverbOn", 1 }, { "reverbType", 2 }, { "reverbMix", 0.14f }, { "reverbDecay", 0.4f } } },
         { "Black Metal", "Cascadian Haze",      // dark, saggy atmospheric wash
           { { "mod", 1 }, { "gain", 8.0f }, { "bass", 6.5f }, { "mid", 5.5f }, { "treble", 5.0f }, { "presence", 4.5f },
             { "sag", 0.8f }, { "bias", 0.65f }, { "feedback", 0.3f }, { "cabA", 3 }, { "cabB", 5 }, { "cabMix", 0.3f },
-            { "gate", 0.1f }, { "routing", 2 } } },
+            { "gate", 0.1f }, { "routing", 2 }, { "gateMode", 1 }, { "reverbOn", 1 }, { "reverbType", 3 }, { "reverbMix", 0.3f }, { "reverbDecay", 0.45f }, { "reverbTone", 0.4f } } },
 
         // --- Thrash metal
         { "Thrash Metal", "Bay Area Crunch",    // scooped, tight palm mutes
           { { "punish", 1 }, { "gain", 6.0f }, { "bass", 6.5f }, { "mid", 2.5f }, { "treble", 7.0f }, { "presence", 6.5f },
-            { "depth", 7.5f }, { "feedback", 0.6f }, { "cabA", 2 }, { "gate", 0.4f } } },
+            { "depth", 7.5f }, { "feedback", 0.6f }, { "cabA", 2 }, { "gate", 0.4f }, { "odDrive", 0.25f }, { "odLevel", 0.75f } } },
         { "Thrash Metal", "Reign Attack",       // mid-forward bite
           { { "punish", 1 }, { "gain", 6.5f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 7.0f }, { "presence", 7.0f },
             { "tube", 1 }, { "snarl", 0.75f }, { "feedback", 0.4f }, { "cabA", 1 }, { "gate", 0.35f } } },
         { "Thrash Metal", "Rust Precision",     // dry, articulate, upper-mid focus
           { { "punish", 1 }, { "gain", 5.0f }, { "bass", 4.5f }, { "mid", 5.5f }, { "treble", 6.5f }, { "presence", 6.0f },
-            { "snarl", 0.6f }, { "feedback", 0.8f }, { "sag", 0.15f }, { "cabA", 4 }, { "gate", 0.4f } } },
+            { "snarl", 0.6f }, { "feedback", 0.8f }, { "sag", 0.15f }, { "cabA", 4 }, { "gate", 0.4f }, { "odVoice", 1 }, { "odDrive", 0.3f }, { "gateDecay", 0.4f } } },
         { "Thrash Metal", "Teutonic Saw",       // harsher top, more gain
           { { "punish", 1 }, { "boost", 1 }, { "gain", 6.0f }, { "bass", 5.0f }, { "mid", 4.0f }, { "treble", 8.0f },
             { "presence", 7.5f }, { "tube", 1 }, { "snarl", 0.65f }, { "cabA", 0 }, { "gate", 0.5f } } },
@@ -90,23 +92,23 @@ const std::vector<Preset>& presets()
         { "Metalcore", "Massachusetts Chug",    // boosted, tight, mids present
           { { "punish", 1 }, { "boost", 1 }, { "gain", 5.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.5f },
             { "presence", 6.0f }, { "depth", 6.5f }, { "tube", 1 }, { "feedback", 0.65f }, { "punch", 1 },
-            { "cabA", 0 }, { "gate", 0.6f } } },
+            { "cabA", 0 }, { "gate", 0.6f }, { "odDrive", 0.2f }, { "gateDecay", 0.35f } } },
         { "Metalcore", "Parkway Breakdown",     // huge low end for breakdowns
           { { "punish", 1 }, { "gain", 6.5f }, { "bass", 6.5f }, { "mid", 4.5f }, { "treble", 6.5f }, { "depth", 8.5f },
             { "tube", 2 }, { "feedback", 0.6f }, { "punch", 1 }, { "cabA", 0 }, { "cabB", 7 }, { "cabMix", 0.25f },
-            { "gate", 0.55f } } },
+            { "gate", 0.55f }, { "odVoice", 1 }, { "low", 1 }, { "odDrive", 0.3f }, { "gateDecay", 0.35f } } },
         { "Metalcore", "Lamb Groove",           // dry mid-heavy groove, less gain than it sounds
           { { "punish", 1 }, { "gain", 4.5f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 6.0f }, { "presence", 5.0f },
             { "snarl", 0.5f }, { "feedback", 0.7f }, { "sag", 0.15f }, { "cabA", 4 }, { "gate", 0.4f } } },
         { "Metalcore", "Modern Djentle",        // very tight low-tuned staccato
           { { "punish", 1 }, { "boost", 1 }, { "gain", 4.0f }, { "bass", 4.0f }, { "mid", 6.0f }, { "treble", 7.0f },
             { "presence", 7.0f }, { "depth", 6.0f }, { "tube", 2 }, { "feedback", 0.85f }, { "sag", 0.05f },
-            { "punch", 1 }, { "cabA", 0 }, { "gate", 0.7f }, { "routing", 1 } } },
+            { "punch", 1 }, { "cabA", 0 }, { "gate", 0.7f }, { "routing", 1 }, { "odVoice", 1 }, { "odDrive", 0.2f }, { "gateDecay", 0.25f } } },
 
         // --- Death metal
-        { "Death Metal", "Swedish Chainsaw",    // everything dimed into a boosted overdrive
-          { { "punish", 1 }, { "boost", 1 }, { "low", 1 }, { "mod", 1 }, { "gain", 9.5f }, { "bass", 7.0f },
-            { "mid", 10.0f }, { "treble", 10.0f }, { "presence", 7.0f }, { "snarl", 1.0f }, { "sag", 0.5f },
+        { "Death Metal", "Swedish Chainsaw",    // buzzsaw pedal dimed into a mid-heavy amp
+          { { "punish", 1 }, { "odVoice", 2 }, { "odDrive", 1.0f }, { "odTone", 1.0f }, { "odLevel", 0.6f }, { "low", 1 },
+            { "gain", 5.5f }, { "bass", 6.0f }, { "mid", 7.5f }, { "treble", 6.5f }, { "presence", 6.0f }, { "sag", 0.5f },
             { "feedback", 0.3f }, { "cabA", 1 }, { "gate", 0.5f } } },
         { "Death Metal", "Florida Scoop",       // scooped, saggy old-school
           { { "punish", 1 }, { "gain", 7.5f }, { "bass", 6.5f }, { "mid", 2.0f }, { "treble", 7.0f }, { "presence", 6.0f },
@@ -117,7 +119,29 @@ const std::vector<Preset>& presets()
             { "gate", 0.55f } } },
         { "Death Metal", "Technical Precision", // tight and articulate for fast riffing
           { { "punish", 1 }, { "gain", 5.0f }, { "bass", 4.5f }, { "mid", 6.0f }, { "treble", 6.5f }, { "presence", 6.5f },
-            { "tube", 1 }, { "snarl", 0.4f }, { "feedback", 0.85f }, { "sag", 0.1f }, { "cabA", 4 }, { "gate", 0.55f } } },
+            { "tube", 1 }, { "snarl", 0.4f }, { "feedback", 0.85f }, { "sag", 0.1f }, { "cabA", 4 }, { "gate", 0.55f }, { "odVoice", 1 }, { "odDrive", 0.3f }, { "gateDecay", 0.3f } } },
+
+        // --- Leads and atmosphere
+        { "Leads & Ambient", "Altar Lead",          // swirling phased solo, old-school Florida
+          { { "punish", 1 }, { "odDrive", 0.4f }, { "gain", 7.5f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 6.0f },
+            { "presence", 5.5f }, { "sag", 0.5f }, { "cabA", 1 }, { "gate", 0.3f }, { "gateMode", 1 },
+            { "phaserOn", 1 }, { "phaserRate", 0.3f }, { "phaserDepth", 0.6f }, { "phaserFb", 0.45f },
+            { "reverbOn", 1 }, { "reverbType", 1 }, { "reverbMix", 0.2f }, { "reverbDecay", 0.45f }, { "routing", 2 } } },
+        { "Leads & Ambient", "Singing Solo",        // smooth sustaining lead with plate
+          { { "punish", 1 }, { "odDrive", 0.55f }, { "odTone", 0.55f }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 7.0f },
+            { "treble", 5.5f }, { "presence", 4.5f }, { "tube", 1 }, { "sag", 0.6f }, { "cabA", 1 }, { "gate", 0.25f },
+            { "gateMode", 1 }, { "gateDecay", 0.75f }, { "reverbOn", 1 }, { "reverbType", 1 }, { "reverbMix", 0.22f },
+            { "reverbPre", 0.3f } } },
+        { "Leads & Ambient", "Cathedral Tremolo",   // tremolo-picked wall under a vast, dark reverb
+          { { "gain", 7.0f }, { "bass", 4.5f }, { "mid", 5.0f }, { "treble", 7.5f }, { "presence", 6.5f }, { "feedback", 0.3f },
+            { "cabA", 5 }, { "gate", 0.15f }, { "gateMode", 1 }, { "reverbOn", 1 }, { "reverbType", 3 }, { "reverbMix", 0.38f },
+            { "reverbDecay", 0.5f }, { "reverbTone", 0.45f }, { "routing", 2 } } },
+        { "Leads & Ambient", "Void Drone",          // doom fuzz, slow post-cab phaser, endless hall
+          { { "punish", 1 }, { "odVoice", 3 }, { "odDrive", 0.6f }, { "odTone", 0.5f }, { "low", 1 }, { "gain", 6.0f },
+            { "bass", 7.5f }, { "mid", 5.0f }, { "treble", 4.5f }, { "depth", 8.0f }, { "tube", 2 }, { "sag", 0.7f },
+            { "cabA", 3 }, { "cabB", 7 }, { "cabMix", 0.4f }, { "gate", 0.1f }, { "gateMode", 1 }, { "phaserOn", 1 },
+            { "phaserPos", 1 }, { "phaserStages", 1 }, { "phaserRate", 0.1f }, { "phaserMix", 0.6f }, { "reverbOn", 1 },
+            { "reverbType", 2 }, { "reverbMix", 0.3f }, { "reverbDecay", 0.7f } } },
     };
     return p;
 }
@@ -141,7 +165,30 @@ Layout LeviathanProcessor::createLayout()
     addSwitch (l, "punish", "Punish", false);
     addSwitch (l, "boost", "+10dB", false);
     addSwitch (l, "low", "+Low", false);
-    addUnit (l, "gate", "Gate", 0.3f);
+    addUnit (l, "gate", "Suppressor Threshold", 0.3f);
+    addSwitch (l, "gateOn", "Suppressor", true);
+    addUnit (l, "gateDecay", "Suppressor Decay", 0.54f);
+    addChoice (l, "gateMode", "Suppressor Mode", { "Gate", "Suppress" }, 0);
+
+    addChoice (l, "odVoice", "Overdrive Voice", { "Mid Hump", "Tight", "Chainsaw", "Rodent" }, 0);
+    addUnit (l, "odDrive", "Overdrive Drive", 0.5f);
+    addUnit (l, "odTone", "Overdrive Tone", 0.7f);
+    addUnit (l, "odLevel", "Overdrive Level", 0.5f);
+
+    addSwitch (l, "phaserOn", "Phaser", false);
+    addChoice (l, "phaserPos", "Phaser Position", { "Pre Amp", "Post Cab" }, 0);
+    addChoice (l, "phaserStages", "Phaser Stages", { "4 Stage", "8 Stage" }, 0);
+    addUnit (l, "phaserRate", "Phaser Rate", 0.35f);
+    addUnit (l, "phaserDepth", "Phaser Depth", 0.7f);
+    addUnit (l, "phaserFb", "Phaser Feedback", 0.3f);
+    addUnit (l, "phaserMix", "Phaser Mix", 1.0f);
+
+    addSwitch (l, "reverbOn", "Reverb", false);
+    addChoice (l, "reverbType", "Reverb Type", { "Room", "Plate", "Hall", "Cathedral" }, 1);
+    addUnit (l, "reverbMix", "Reverb Mix", 0.25f);
+    addUnit (l, "reverbDecay", "Reverb Decay", 0.5f);
+    addUnit (l, "reverbPre", "Reverb Pre-Delay", 0.1f);
+    addUnit (l, "reverbTone", "Reverb Tone", 0.5f);
     addSwitch (l, "mod", "Mod", false);
 
     addChoice (l, "tube", "Power Tubes", { "6L6", "EL34", "KT88" }, 0);
@@ -206,8 +253,12 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     }
     activeFactorIndex = -1;
 
-    for (auto& g : gates)
-        g.prepare ((float) sampleRate);
+    for (auto& sup : suppressors)
+        sup.prepare ((float) sampleRate, maxBlock);
+    phaserPost[0].prepare ((float) sampleRate);
+    phaserPost[1].prepare ((float) sampleRate, lev::kPi * 0.5f);   // quarter-cycle offset for stereo movement
+    reverb.prepare ((float) sampleRate);
+    reverbWasOn = false;
 
     const juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, 2 };
     for (auto& c : cabs)
@@ -334,12 +385,28 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
             io[ch][i] *= g;
     }
 
-    const float gateAmount = raw ("gate");
+    lev::Suppressor::Params sp;
+    sp.threshold = raw ("gateOn") > 0.5f ? raw ("gate") : 0.0f;
+    sp.decay = raw ("gateDecay");
+    sp.expander = raw ("gateMode") > 0.5f;
+    float reduction = 1.0f;
     for (int ch = 0; ch < ampCh; ++ch)
-    {
-        gates[(size_t) ch].setAmount (gateAmount);
-        gates[(size_t) ch].process (io[ch], n);
-    }
+        reduction = juce::jmin (reduction, suppressors[(size_t) ch].process (io[ch], n, sp));
+    gateReduction = reduction;
+
+    // --- Pedals in front of the amp
+    const bool odOn = raw ("punish") > 0.5f;
+    lev::Overdrive::Params op;
+    op.voice = (int) raw ("odVoice");     op.drive = raw ("odDrive");
+    op.tone = raw ("odTone");             op.level = raw ("odLevel");
+    op.boost = raw ("boost") > 0.5f;      op.low = raw ("low") > 0.5f;
+
+    const bool phaserOn = raw ("phaserOn") > 0.5f, phaserPost_ = raw ("phaserPos") > 0.5f;
+    lev::Phaser::Params pp;
+    pp.stages = raw ("phaserStages") > 0.5f ? 8 : 4;
+    pp.rateHz = lev::Phaser::rateFromUnit (raw ("phaserRate"));
+    pp.depth = raw ("phaserDepth");       pp.feedback = raw ("phaserFb");
+    pp.mix = raw ("phaserMix");
 
     // --- Amp (oversampled)
     lev::AmpParams p;
@@ -349,8 +416,7 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
     p.depth = raw ("depth") / 11.0f;
     p.bias = raw ("bias");               p.sag = raw ("sag");
     p.feedback = raw ("feedback");       p.snarl = raw ("snarl");
-    p.punish = raw ("punish") > 0.5f;    p.boost = raw ("boost") > 0.5f;
-    p.low = raw ("low") > 0.5f;          p.mod = raw ("mod") > 0.5f;
+    p.mod = raw ("mod") > 0.5f;
     p.powerAmp = raw ("poweramp") > 0.5f;
     p.tube = (int) raw ("tube");
 
@@ -358,36 +424,48 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
     if (factorIndex != activeFactorIndex)
     {
         activeFactorIndex = factorIndex;
+        const float osRate = (float) sampleRate * (float) (1 << factorIndex);
         for (auto& c : cores)
-            c.prepare ((float) sampleRate * (float) (1 << factorIndex));
+            c.prepare (osRate);
+        for (auto& o : overdrives)
+            o.prepare (osRate);
+        for (auto& ph : phaserPre)
+            ph.prepare (osRate);
         if (factorIndex > 0)
             oversamplers[(size_t) factorIndex - 1]->reset();
     }
 
     for (int ch = 0; ch < ampCh; ++ch)
+    {
         cores[(size_t) ch].update (p);
+        overdrives[(size_t) ch].update (op);
+    }
 
     juce::dsp::AudioBlock<float> block (io, (size_t) ampCh, (size_t) n);
+    auto* os = factorIndex > 0 ? oversamplers[(size_t) factorIndex - 1].get() : nullptr;
+    auto up = os != nullptr ? os->processSamplesUp (block) : block;
 
-    if (factorIndex == 0)
+    for (int ch = 0; ch < ampCh; ++ch)
     {
-        for (int ch = 0; ch < ampCh; ++ch)
-            for (int i = 0; i < n; ++i)
-                io[ch][i] = cores[(size_t) ch].process (io[ch][i]);
-    }
-    else
-    {
-        auto& os = *oversamplers[(size_t) factorIndex - 1];
-        auto up = os.processSamplesUp (block);
-        for (int ch = 0; ch < ampCh; ++ch)
+        auto* d = up.getChannelPointer ((size_t) ch);
+        auto& core = cores[(size_t) ch];
+        auto& od = overdrives[(size_t) ch];
+        auto& ph = phaserPre[(size_t) ch];
+        const auto& gate = suppressors[(size_t) ch].gain;
+
+        for (size_t i = 0; i < up.getNumSamples(); ++i)
         {
-            auto* d = up.getChannelPointer ((size_t) ch);
-            auto& core = cores[(size_t) ch];
-            for (size_t i = 0; i < up.getNumSamples(); ++i)
-                d[i] = core.process (d[i]);
+            float x = d[i];
+            if (odOn)
+                x = od.process (x);
+            if (phaserOn && ! phaserPost_)
+                x = ph.process (x, pp);
+            d[i] = core.process (x, gate[i >> factorIndex]);
         }
-        os.processSamplesDown (block);
     }
+
+    if (os != nullptr)
+        os->processSamplesDown (block);
 
     if (raw ("punch") > 0.5f)
         for (int ch = 0; ch < ampCh; ++ch)
@@ -432,6 +510,27 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
 
     if (routing == 2)
         widener.process (io[0], io[1], n);
+
+    // --- Pedals after the cabinet
+    if (phaserOn && phaserPost_)
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i)
+                io[ch][i] = phaserPost[(size_t) ch].process (io[ch][i], pp);
+
+    if (raw ("reverbOn") > 0.5f)
+    {
+        lev::Reverb::Params rp;
+        rp.type = (int) raw ("reverbType");   rp.mix = raw ("reverbMix");
+        rp.decay = raw ("reverbDecay");       rp.preDelay = raw ("reverbPre");
+        rp.tone = raw ("reverbTone");
+        reverb.process (io[0], io[1], n, rp);
+        reverbWasOn = true;
+    }
+    else if (reverbWasOn)
+    {
+        reverb.reset();
+        reverbWasOn = false;
+    }
 
     // --- Output
     outGain.setTargetValue (lev::dbToGain (raw ("output")));

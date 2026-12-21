@@ -25,14 +25,13 @@ public:
     ~AmpPanel() override;
 
     void paint (juce::Graphics&) override;
-    void showRear (bool rear) { setView (rear ? back : front); }
-    void setAnimationTime (float seconds) { time = seconds; repaint(); }
+    void showView (int index) { setView ((View) juce::jlimit (0, 2, index)); }   // 0 amp front, 1 rear, 2 pedals
 
     static constexpr int designW = 1000, designH = 520;
 
 private:
     using APVTS = juce::AudioProcessorValueTreeState;
-    enum View { front, back, always };
+    enum View { front, back, pedals, always };
 
     struct Labelled { juce::Component* comp; juce::String text; View view; bool below; };
 
@@ -43,15 +42,15 @@ private:
     void timerCallback() override;
     void chooseIR (int slot);
     void refreshIRButtons();
-    void drawTubes (juce::Graphics&, bool behindGrille, float centreX, float spacing) const;
+    void drawTubes (juce::Graphics&) const;
+    void drawPedalLights (juce::Graphics&) const;
 
     LeviathanProcessor& proc;
     LeviathanLook look;
     View view = front;
-    float glow = 0.0f, time = 0.0f;
-    juce::Image base, frontArt;
-    art::FireText title, barTitle;
-    const juce::Point<float> sigilCentre { 650.0f, 176.0f };
+    float glow = 0.0f;
+    juce::Image base, frontArt, pedalArt;
+    art::Lettering barTitle;
 
     juce::OwnedArray<juce::Slider> knobs;
     juce::OwnedArray<juce::ToggleButton> switches;
@@ -62,7 +61,7 @@ private:
     std::vector<Labelled> labelled;
 
     juce::ComboBox presetBox;
-    juce::TextButton flipButton { "REAR PANEL" };
+    std::array<juce::TextButton, 3> viewButtons;
     std::array<juce::TextButton, 2> irButtons;
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -76,8 +75,7 @@ public:
     explicit LeviathanEditor (LeviathanProcessor&);
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::black); }
     void resized() override;
-    void showRear (bool rear) { panel.showRear (rear); }
-    void setAnimationTime (float seconds) { panel.setAnimationTime (seconds); }
+    void showView (int index) { panel.showView (index); }
 
 private:
     AmpPanel panel;

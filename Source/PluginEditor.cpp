@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "BinaryData.h"
 
 using namespace art;
 
@@ -10,9 +11,20 @@ const juce::Rectangle<int> headArea { 40, 36, 920, 376 };
 const juce::Rectangle<int> windowArea { 92, 84, 816, 176 };
 const juce::Rectangle<int> stripArea { 92, 270, 816, 126 };
 const juce::Rectangle<int> barArea { 40, 430, 920, 70 };
+const juce::Rectangle<int> boardArea { 92, 84, 816, 312 };   // pedals page: window and strip together
+constexpr int pedalW = 196, pedalGap = 8, pedalY = 90, pedalH = 300;
 constexpr int cacheScale = 2;   // cached textures are rendered at 2x so they stay sharp when the editor is enlarged
 
 juce::Graphics& scaled (juce::Graphics& g) { g.addTransform (juce::AffineTransform::scale ((float) cacheScale)); return g; }
+
+int pedalX (int index) { return 96 + index * (pedalW + pedalGap); }
+
+juce::Font gothicFont (float size)
+{
+    static const auto face = juce::Typeface::createSystemTypefaceFor (BinaryData::UnifrakturMaguntiaBook_ttf,
+                                                                      BinaryData::UnifrakturMaguntiaBook_ttfSize);
+    return juce::Font (juce::FontOptions (face).withHeight (size));
+}
 
 void drawCached (juce::Graphics& g, const juce::Image& img, juce::Rectangle<int> r)
 {
@@ -33,6 +45,8 @@ LeviathanLook::LeviathanLook()
     setColour (juce::PopupMenu::headerTextColourId, silver);
     setColour (juce::TextButton::buttonColourId, juce::Colour (0xff101010));
     setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+    setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff5a5c60));
+    setColour (juce::TextButton::textColourOnId, juce::Colours::white);
 }
 
 void LeviathanLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -95,6 +109,23 @@ void LeviathanLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, 
     const bool on = b.getToggleState();
     const float r = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.3f;
 
+    if (b.getProperties().contains ("foot"))
+    {
+        // Stomp switch: chrome dome in a hex nut
+        const float fr = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.46f;
+        juce::Path nut;
+        nut.addPolygon (c, 6, fr, 0.26f);
+        g.setGradientFill ({ juce::Colour (0xffc4c6ca), c.x, c.y - fr, juce::Colour (0xff3c3e42), c.x, c.y + fr, false });
+        g.fillPath (nut);
+        g.setColour (juce::Colours::black.withAlpha (0.7f));
+        g.fillEllipse (juce::Rectangle<float> (fr * 1.5f, fr * 1.5f).withCentre (c));
+        const float press = b.isDown() ? 0.9f : 1.0f;
+        g.setGradientFill ({ highlighted ? juce::Colours::white : juce::Colour (0xffe8eaee), c.x - fr * 0.3f, c.y - fr * 0.4f,
+                             juce::Colour (0xff4a4c50), c.x + fr * 0.5f, c.y + fr * 0.7f, true });
+        g.fillEllipse (juce::Rectangle<float> (fr * 1.3f * press, fr * 1.3f * press).withCentre (c));
+        return;
+    }
+
     // Hex nut + bushing
     g.setGradientFill ({ juce::Colour (0xffb0b0b0), c.x, c.y - r, juce::Colour (0xff4a4a4a), c.x, c.y + r, false });
     g.fillEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c));
@@ -148,13 +179,49 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     {
         juce::Graphics g (frontArt);
         scaled (g);
-        brushedStroke (g, pentagram (sigilCentre, 80.0f), 5.0f, 0xd10);
-        brushedStroke (g, pentagram (sigilCentre, 88.0f), 1.6f, 0xd11);
+        art::Lettering title;
+        title.build ("Leviathan", gothicFont (100.0f), { 132.0f, 98.0f, 736.0f, 148.0f });
+        title.drawSilver (g, 0xd10, 1.6f);
         brushedStroke (g, leviathanCross ({ 214.0f, 330.0f }, 30.0f), 4.0f, 0xd12);
     }
 
-    title.build ("LEVIATHAN", serifFont (60.0f), { 122.0f, 150.0f, 340.0f, 62.0f });
-    barTitle.build ("LEVIATHAN", serifFont (60.0f), { 440.0f, 455.0f, 140.0f, 22.0f });
+    static const char* const pedalNames[] = { "Suppressor", "Overdrive", "Phaser", "Reverb" };
+    pedalArt = juce::Image (juce::Image::ARGB, designW * cacheScale, designH * cacheScale, true);
+    {
+        juce::Graphics g (pedalArt);
+        scaled (g);
+        g.setColour (juce::Colour (0xff050506));   // board
+        g.fillRect (boardArea);
+        for (int i = 0; i < 4; ++i)
+        {
+            const juce::Rectangle<float> box ((float) pedalX (i), (float) pedalY, (float) pedalW, (float) pedalH);
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle (box.translated (0.0f, 4.0f), 10.0f);
+            g.setGradientFill ({ juce::Colour (0xff2c2d30), 0.0f, box.getY(), juce::Colour (0xff0d0d0e), 0.0f, box.getBottom(), false });
+            g.fillRoundedRectangle (box, 10.0f);
+
+            juce::Path shape;
+            shape.addRoundedRectangle (box, 10.0f);
+            g.saveState();
+            g.reduceClipRegion (shape);
+            dryBrush (g, box, 0xe00 + i, 1.2f, 0.05f + 0.04f * (float) i);
+            dryBrush (g, box.withHeight (14.0f), 0xe10 + i, 3.0f);
+            dryBrush (g, box.withWidth (12.0f), 0xe20 + i, 2.5f, 1.5f);
+            dryBrush (g, box.withLeft (box.getRight() - 12.0f), 0xe30 + i, 2.5f, 1.5f);
+            g.restoreState();
+            g.setColour (juce::Colour (0xff6a6c70));
+            g.drawRoundedRectangle (box, 10.0f, 1.2f);
+
+            art::Lettering name;
+            name.build (pedalNames[i], gothicFont (40.0f), box.withHeight (40.0f).reduced (22.0f, 6.0f));
+            name.drawSilver (g, 0xe40 + i, 0.6f);
+
+            g.setColour (juce::Colour (0xff6a6c70).withAlpha (0.6f));   // rule above the footswitch
+            g.fillRect (box.getX() + 16.0f, box.getBottom() - 86.0f, box.getWidth() - 32.0f, 1.0f);
+        }
+    }
+
+    barTitle.build ("Leviathan", gothicFont (40.0f), { 440.0f, 451.0f, 140.0f, 28.0f });
 
     // --- Front panel
     const char* frontIds[] = { "gain", "bass", "mid", "treble", "master", "presence", "depth" };
@@ -165,10 +232,6 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
 
     // --- Rear panel
     addSwitch ("mod", "MOD", back, 105, 292);
-    addSwitch ("punish", "PUNISH", back, 160, 292);
-    addSwitch ("boost", "+10dB", back, 205, 292);
-    addSwitch ("low", "+LOW", back, 250, 292);
-    addKnob ("gate", "GATE", back, 201, 346, 38);
 
     addCombo ("tube", back, 310, 300, 84);
     labelled.push_back ({ combos.getLast(), "POWER TUBES", back, false });
@@ -195,6 +258,45 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
         addChildComponent (b);
     }
 
+    // --- Pedals
+    auto foot = [this] (const char* id, int pedal)
+    {
+        auto& b = addSwitch (id, {}, pedals, pedalX (pedal) + pedalW / 2 - 20, 326);
+        b.setSize (40, 40);
+        b.getProperties().set ("foot", true);
+    };
+    int px = pedalX (0);
+    addKnob ("gate", "THRESHOLD", pedals, px + 26, 152, 56);
+    addKnob ("gateDecay", "DECAY", pedals, px + 114, 152, 56);
+    addCombo ("gateMode", pedals, px + 38, 228, 120);
+    foot ("gateOn", 0);
+
+    px = pedalX (1);
+    addKnob ("odDrive", "DRIVE", pedals, px + 12, 152, 48);
+    addKnob ("odTone", "TONE", pedals, px + 74, 152, 48);
+    addKnob ("odLevel", "LEVEL", pedals, px + 136, 152, 48);
+    addCombo ("odVoice", pedals, px + 38, 216, 120);
+    addSwitch ("boost", "+10dB", pedals, px + 46, 262);
+    addSwitch ("low", "+LOW", pedals, px + 120, 262);
+    foot ("punish", 1);
+
+    px = pedalX (2);
+    addKnob ("phaserRate", "RATE", pedals, px + 34, 146, 44);
+    addKnob ("phaserDepth", "DEPTH", pedals, px + 118, 146, 44);
+    addKnob ("phaserFb", "FEEDBACK", pedals, px + 34, 208, 44);
+    addKnob ("phaserMix", "MIX", pedals, px + 118, 208, 44);
+    addCombo ("phaserStages", pedals, px + 8, 264, 88);
+    addCombo ("phaserPos", pedals, px + 100, 264, 88);
+    foot ("phaserOn", 2);
+
+    px = pedalX (3);
+    addKnob ("reverbMix", "MIX", pedals, px + 34, 146, 44);
+    addKnob ("reverbDecay", "DECAY", pedals, px + 118, 146, 44);
+    addKnob ("reverbPre", "PRE-DELAY", pedals, px + 34, 208, 44);
+    addKnob ("reverbTone", "TONE", pedals, px + 118, 208, 44);
+    addCombo ("reverbType", pedals, px + 38, 264, 120);
+    foot ("reverbOn", 3);
+
     // --- Bottom bar
     juce::String genre;
     for (int i = 0; i < proc.getNumPrograms(); ++i)
@@ -208,9 +310,16 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     presetBox.setBounds (56, 452, 178, 26);
     addAndMakeVisible (presetBox);
 
-    flipButton.setBounds (240, 452, 104, 26);
-    flipButton.onClick = [this] { setView (view == front ? back : front); };
-    addAndMakeVisible (flipButton);
+    static const char* const viewNames[] = { "AMP", "REAR", "FX" };
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& b = viewButtons[(size_t) i];
+        b.setButtonText (viewNames[i]);
+        b.setBounds (240 + i * 41, 452, 40, 26);
+        b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 2 ? juce::Button::ConnectedOnRight : 0));
+        b.onClick = [this, i] { setView ((View) i); };
+        addAndMakeVisible (b);
+    }
 
     addKnob ("input", "INPUT", always, 368, 449, 42);
     addKnob ("output", "OUTPUT", always, 606, 449, 42);
@@ -270,7 +379,8 @@ void AmpPanel::setView (View v)
         l.comp->setVisible (l.view == always || l.view == view);
     for (auto& b : irButtons)
         b.setVisible (view == back);
-    flipButton.setButtonText (view == front ? "REAR PANEL" : "FRONT PANEL");
+    for (int i = 0; i < 3; ++i)
+        viewButtons[(size_t) i].setToggleState (i == (int) view, juce::dontSendNotification);
     refreshIRButtons();
     repaint();
 }
@@ -308,22 +418,21 @@ void AmpPanel::timerCallback()
     if (presetBox.getSelectedId() != proc.getCurrentProgram() + 1)
         presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
 
-    time += 1.0f / 30.0f;
     look.glow = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f ? 0.4f + 0.6f * glow : 0.0f;
     repaint();
 }
 
 //==============================================================================
-void AmpPanel::drawTubes (juce::Graphics& g, bool behindGrille, float centreX, float spacing) const
+void AmpPanel::drawTubes (juce::Graphics& g) const
 {
     const bool live = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f;
     const float heat = live ? 0.5f + 0.5f * glow : 0.05f;
-    const float h = behindGrille ? 128.0f : 150.0f, w = behindGrille ? 50.0f : 34.0f;
+    const float h = 128.0f, w = 50.0f;
     const float baseY = (float) windowArea.getBottom() - 6.0f;
 
     for (int i = 0; i < 4; ++i)
     {
-        const float cx = centreX + ((float) i - 1.5f) * spacing;
+        const float cx = (float) windowArea.getCentreX() + ((float) i - 1.5f) * 96.0f;
         const juce::Rectangle<float> glass (cx - w * 0.5f, baseY - h, w, h);
 
         // Heater halo
@@ -399,51 +508,57 @@ void AmpPanel::paint (juce::Graphics& g)
     g.fillRoundedRectangle (370.0f, 24.0f, 22.0f, 12.0f, 3.0f);
     g.fillRoundedRectangle (608.0f, 24.0f, 22.0f, 12.0f, 3.0f);
 
-    // Chassis window
-    g.setColour (juce::Colour (0xff030303));
-    g.fillRect (windowArea);
-    g.saveState();
-    g.reduceClipRegion (windowArea);
-
-    // Cold light on the chassis floor
-    g.setGradientFill ({ juce::Colour (0xffa8acb4).withAlpha (0.07f + 0.08f * fury), win.getCentreX(), win.getBottom(),
-                         juce::Colours::transparentBlack, win.getCentreX(), win.getY(), false });
-    g.fillRect (win);
-
-    if (view == front)
+    if (view == pedals)
     {
-        g.setOpacity (0.55f + 0.45f * fury);
-        drawCached (g, frontArt, windowArea);   // silver sigil behind the tubes
-        g.setOpacity (1.0f);
-        drawTubes (g, false, sigilCentre.x, 84.0f);
-        title.draw (g, time, live ? 1.0f : 0.45f);
+        drawCached (g, pedalArt, boardArea);
+        drawPedalLights (g);
+        g.setColour (juce::Colour (0xff55575b));
+        g.drawRect (boardArea, 2);
     }
     else
     {
-        drawTubes (g, true, win.getCentreX(), 96.0f);
+        // Chassis window
+        g.setColour (juce::Colour (0xff030303));
+        g.fillRect (windowArea);
+        g.saveState();
+        g.reduceClipRegion (windowArea);
 
-        // Diamond mesh grille
-        const float span = win.getHeight() * 2.0f;
-        for (int pass = 0; pass < 2; ++pass)
+        // Cold light on the chassis floor
+        g.setGradientFill ({ juce::Colour (0xffa8acb4).withAlpha (0.07f + 0.08f * fury), win.getCentreX(), win.getBottom(),
+                             juce::Colours::transparentBlack, win.getCentreX(), win.getY(), false });
+        g.fillRect (win);
+
+        if (view == front)
         {
-            g.setColour (pass == 0 ? juce::Colour (0xff0a0a0a) : juce::Colour (0xff34363a));
-            const float off = pass == 0 ? 1.0f : 0.0f, thick = pass == 0 ? 4.0f : 2.4f;
-            for (int i = 0; i < (windowArea.getWidth() + (int) span) / 18 + 1; ++i)
+            drawCached (g, frontArt, windowArea);   // the name plate
+        }
+        else
+        {
+            drawTubes (g);
+
+            // Diamond mesh grille
+            const float span = win.getHeight() * 2.0f;
+            for (int pass = 0; pass < 2; ++pass)
             {
-                const float x = win.getX() - span + (float) i * 18.0f;
-                g.drawLine (x, win.getBottom() + off, x + span, win.getY() + off, thick);
-                g.drawLine (x, win.getY() + off, x + span, win.getBottom() + off, thick);
+                g.setColour (pass == 0 ? juce::Colour (0xff0a0a0a) : juce::Colour (0xff34363a));
+                const float off = pass == 0 ? 1.0f : 0.0f, thick = pass == 0 ? 4.0f : 2.4f;
+                for (int i = 0; i < (windowArea.getWidth() + (int) span) / 18 + 1; ++i)
+                {
+                    const float x = win.getX() - span + (float) i * 18.0f;
+                    g.drawLine (x, win.getBottom() + off, x + span, win.getY() + off, thick);
+                    g.drawLine (x, win.getY() + off, x + span, win.getBottom() + off, thick);
+                }
             }
         }
-    }
-    g.restoreState();
-    g.setColour (juce::Colour (0xff55575b));
-    g.drawRect (windowArea, 2);
+        g.restoreState();
+        g.setColour (juce::Colour (0xff55575b));
+        g.drawRect (windowArea, 2);
 
-    // Control strip
-    drawCached (g, base, stripArea);
-    g.setColour (juce::Colour (0xff5a5c60));
-    g.drawRect (stripArea, 1);
+        // Control strip
+        drawCached (g, base, stripArea);
+        g.setColour (juce::Colour (0xff5a5c60));
+        g.drawRect (stripArea, 1);
+    }
 
     if (view == front)
     {
@@ -476,14 +591,14 @@ void AmpPanel::paint (juce::Graphics& g)
                              live ? juce::Colour (0xff900808) : juce::Colour (0xff140303), lamp.getRight(), lamp.getBottom(), true });
         g.fillEllipse (lamp);
     }
-    else
+    else if (view == back)
     {
         g.setColour (silver.withAlpha (0.9f));
-        g.strokePath (pentagram ({ 322.0f, 362.0f }, 11.0f), juce::PathStrokeType (1.0f));
+        g.strokePath (pentagram ({ 172.0f, 332.0f }, 22.0f), juce::PathStrokeType (1.2f));
         g.setColour (panelText.withAlpha (0.7f));
         g.setFont (labelFont (9.0f));
-        g.drawText ("666 WATTS", 338, 350, 70, 11, juce::Justification::centredLeft);
-        g.drawText ("ABANDON HOPE", 338, 362, 76, 11, juce::Justification::centredLeft);
+        g.drawText ("666 WATTS", 200, 320, 80, 11, juce::Justification::centredLeft);
+        g.drawText ("ABANDON HOPE", 200, 333, 90, 11, juce::Justification::centredLeft);
     }
 
     // Bottom bar
@@ -492,7 +607,7 @@ void AmpPanel::paint (juce::Graphics& g)
     g.fillRect (barArea.reduced (10, 8));
     g.setColour (juce::Colour (0xff3a3b3d));
     g.drawRect (barArea.reduced (10, 8), 1);
-    barTitle.drawLetters (g);
+    barTitle.drawPlain (g, silver);
     g.setColour (silver);
     g.strokePath (invertedCross ({ 426.0f, 465.0f }, 11.0f), juce::PathStrokeType (1.8f));
     g.strokePath (invertedCross ({ 594.0f, 465.0f }, 11.0f), juce::PathStrokeType (1.8f));
@@ -508,6 +623,42 @@ void AmpPanel::paint (juce::Graphics& g)
         g.drawText (l.text, b.getCentreX() - 50, l.below ? b.getBottom() + 1 : b.getY() - 13, 100, 12,
                     juce::Justification::centred);
     }
+}
+
+// Status LEDs and the suppressor's gain-reduction meter.
+void AmpPanel::drawPedalLights (juce::Graphics& g) const
+{
+    static const char* const onIds[] = { "gateOn", "punish", "phaserOn", "reverbOn" };
+    const bool live = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f;
+
+    for (int i = 0; i < 4; ++i)
+    {
+        const bool on = live && proc.apvts.getRawParameterValue (onIds[i])->load() > 0.5f;
+        const juce::Point<float> c ((float) pedalX (i) + (float) pedalW * 0.5f, 314.0f);
+        if (on)
+        {
+            g.setGradientFill ({ blood.withAlpha (0.6f), c.x, c.y, blood.withAlpha (0.0f), c.x + 16.0f, c.y, true });
+            g.fillEllipse (juce::Rectangle<float> (32.0f, 32.0f).withCentre (c));
+        }
+        g.setColour (juce::Colour (0xff8a8c90));
+        g.fillEllipse (juce::Rectangle<float> (11.0f, 11.0f).withCentre (c));
+        g.setGradientFill ({ on ? juce::Colour (0xffff7a60) : juce::Colour (0xff3a0808), c.x - 1.5f, c.y - 1.5f,
+                             on ? juce::Colour (0xffa00808) : juce::Colour (0xff140303), c.x + 4.0f, c.y + 4.0f, true });
+        g.fillEllipse (juce::Rectangle<float> (8.0f, 8.0f).withCentre (c));
+    }
+
+    // Gain reduction, 0 to -60 dB, filling from the right as the suppressor closes
+    const juce::Rectangle<float> meter ((float) pedalX (0) + 38.0f, 280.0f, 120.0f, 5.0f);
+    const float db = juce::Decibels::gainToDecibels (proc.gateReduction.load(), -60.0f);
+    g.setColour (juce::Colour (0xff050505));
+    g.fillRect (meter);
+    g.setColour (blood);
+    g.fillRect (meter.withLeft (meter.getRight() - meter.getWidth() * juce::jlimit (0.0f, 1.0f, -db / 60.0f)));
+    g.setColour (juce::Colour (0xff6a6c70));
+    g.drawRect (meter.expanded (1.0f), 1.0f);
+    g.setFont (labelFont (8.0f));
+    g.setColour (panelText.withAlpha (0.7f));
+    g.drawText ("REDUCTION", meter.translated (0.0f, -12.0f).withHeight (10.0f), juce::Justification::centred);
 }
 
 //==============================================================================
