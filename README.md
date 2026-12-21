@@ -76,8 +76,8 @@ ear against the records, so treat them as starting points.
 
 The arrows in the top-right corner of the window toggle full screen.
 
-- **Standalone app:** real macOS full screen, with the amp scaled up and centred. **F** toggles it, **Esc** leaves.
-- **In a DAW (AU / VST3):** the plug-in window belongs to the host, so the button grows it to the largest size the display allows; press it again (or **Esc**) to go back.
+- **Standalone app:** real macOS full screen, with the amp scaled up and centred on black. **F** toggles it, **Esc** leaves.
+- **In a DAW (AU / VST3):** the plug-in window belongs to the host, so the button grows it to the largest size the display allows, with the backdrop turned black; press it again (or **Esc**) to go back.
 
 The window can also be resized by dragging its corner.
 

@@ -57,6 +57,7 @@ private:
     juce::Image base, viewArt;   // rendered on demand at artScale
     View viewArtFor = front;
     int artScale = 2;
+    bool blackBackdrop = false;   // full screen
     std::unique_ptr<juce::Button> fullScreenButton;
     art::Lettering barTitle;
 
