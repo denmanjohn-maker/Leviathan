@@ -93,7 +93,7 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-Artefacts land in `build/Leviathan_artefacts/Release/` (`AU/`, `VST3/`, `Standalone/`). To install:
+Artefacts land in `build/Leviathan_artefacts/Release/` (`AU/`, `VST3/`, `Standalone/`). To install by hand, for your user only (or build the [installer](#installer)):
 
 ```bash
 mkdir -p ~/Library/Audio/Plug-Ins/Components && cp -R build/Leviathan_artefacts/Release/AU/Leviathan.component ~/Library/Audio/Plug-Ins/Components/
@@ -105,6 +105,34 @@ mkdir -p ~/Library/Audio/Plug-Ins/VST3 && cp -R build/Leviathan_artefacts/Releas
 
 macOS is the only supported and released platform. The code still compiles on Linux, which is used only for
 headless development testing.
+
+## Installer
+
+```bash
+Installer/build-pkg.sh
+```
+
+writes `build/installer/Leviathan-<version>-macOS-unsigned.pkg`: a standard macOS installer with three
+optional components, installed for all users.
+
+| Component | Installs to |
+|---|---|
+| Audio Unit | `/Library/Audio/Plug-Ins/Components/Leviathan.component` |
+| VST3 | `/Library/Audio/Plug-Ins/VST3/Leviathan.vst3` |
+| Standalone app | `/Applications/Leviathan.app` |
+
+`Installer/uninstall.command` removes all three.
+
+**Unsigned installers** are blocked by Gatekeeper when downloaded: right-click the `.pkg`, choose Open, or allow
+it under System Settings > Privacy & Security. One you built yourself opens normally.
+
+**Signing and notarization** switch on when the script finds `DEVELOPER_ID_APPLICATION`,
+`DEVELOPER_ID_INSTALLER` and, to notarize, `NOTARY_KEY_FILE` / `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID` in the
+environment (see the header of `Installer/build-pkg.sh`).
+
+**Releases:** the version lives in `project(Leviathan VERSION ...)` in `CMakeLists.txt`. Pushing a matching
+tag (`v0.1.0`) runs `.github/workflows/release.yml`, which builds the installer and publishes it as a GitHub
+Release, signed and notarized if the repository secrets listed at the top of that file exist.
 
 ## Test
 

@@ -25,6 +25,25 @@ jobs:
       - name: Smoke test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Build installer (unsigned)
+        run: Installer/build-pkg.sh
+
+      # Install it for real and check everything landed and the Audio Unit validates.
+      - name: Test installer
+        run: |
+          sudo installer -pkg build/installer/Leviathan-*-macOS-unsigned.pkg -target /
+          test -d /Library/Audio/Plug-Ins/Components/Leviathan.component
+          test -d /Library/Audio/Plug-Ins/VST3/Leviathan.vst3
+          test -d /Applications/Leviathan.app
+          pkgutil --pkgs | grep com.leviathanaudio.leviathan
+          auval -v aufx Lvt1 Lvth
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Leviathan-macOS-installer
+          path: build/installer/*.pkg
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v4
         with:
           name: Leviathan-macOS
