@@ -15,9 +15,7 @@ const juce::Rectangle<int> rearPlate { 85, 262, 830, 122 };
 const juce::Rectangle<int> barArea { 40, 430, 920, 70 };
 const juce::Rectangle<int> boardArea { 92, 84, 816, 312 };   // pedals page: window and strip together
 constexpr int pedalW = 196, pedalGap = 8, pedalY = 90, pedalH = 300;
-constexpr int cacheScale = 2;   // cached textures are rendered at 2x so they stay sharp when the editor is enlarged
 
-juce::Graphics& scaled (juce::Graphics& g) { g.addTransform (juce::AffineTransform::scale ((float) cacheScale)); return g; }
 
 int pedalX (int index) { return 96 + index * (pedalW + pedalGap); }
 
@@ -28,11 +26,35 @@ juce::Font gothicFont (float size)
     return juce::Font (juce::FontOptions (face).withHeight (size));
 }
 
-void drawCached (juce::Graphics& g, const juce::Image& img, juce::Rectangle<int> r)
+void drawCached (juce::Graphics& g, const juce::Image& img, juce::Rectangle<int> r, int scale)
 {
     g.drawImage (img, r.getX(), r.getY(), r.getWidth(), r.getHeight(),
-                 r.getX() * cacheScale, r.getY() * cacheScale, r.getWidth() * cacheScale, r.getHeight() * cacheScale);
+                 r.getX() * scale, r.getY() * scale, r.getWidth() * scale, r.getHeight() * scale);
 }
+
+// Expand / shrink arrows in the corner of the window
+struct FullScreenButton final : juce::Button
+{
+    FullScreenButton() : juce::Button ("Full screen") { setTooltip ("Full screen (F)"); }
+
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        const auto b = getLocalBounds().toFloat().reduced (5.0f);
+        g.setColour (juce::Colours::white.withAlpha (down ? 1.0f : over ? 0.85f : 0.5f));
+        const bool shrink = getToggleState();
+        for (int corner = 0; corner < 2; ++corner)
+        {
+            // top-right and bottom-left arrows, pointing out (expand) or in (shrink)
+            const juce::Point<float> outer = corner == 0 ? b.getTopRight() : b.getBottomLeft();
+            const juce::Point<float> inner = b.getCentre() + (outer - b.getCentre()) * 0.2f;
+            const auto tip = shrink ? inner : outer, tail = shrink ? outer : inner;
+            const float sx = corner == 0 ? -1.0f : 1.0f, sy = -sx, k = shrink ? -1.0f : 1.0f, head = b.getWidth() * 0.38f;
+            g.drawLine ({ tail, tip }, 1.6f);
+            g.drawLine ({ tip, tip.translated (sx * k * head, 0.0f) }, 1.6f);
+            g.drawLine ({ tip, tip.translated (0.0f, sy * k * head) }, 1.6f);
+        }
+    }
+};
 }
 
 //==============================================================================
@@ -179,176 +201,11 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     setLookAndFeel (&look);
     setSize (designW, designH);
 
-    // Rendered once: the cabinet, and the logo and brushed plates of the two amp pages
-    base = juce::Image (juce::Image::RGB, designW * cacheScale, designH * cacheScale, false);
-    {
-        juce::Graphics g (base);
-        scaled (g);
-        g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, 0.0f, juce::Colour (0xff121214), 0.0f, (float) designH, false });
-        g.fillAll();
-        const auto head = headArea.toFloat(), face = faceArea.toFloat();
+    fullScreenButton = std::make_unique<FullScreenButton>();
+    fullScreenButton->setBounds (964, 6, 26, 24);
+    fullScreenButton->onClick = [this] { if (onFullScreen) onFullScreen(); };
+    addAndMakeVisible (*fullScreenButton);
 
-        // Floor: contact shadow and rubber feet
-        g.setGradientFill ({ juce::Colours::black, 0.0f, head.getBottom() - 4.0f, juce::Colour (0xff1a1a1d), 0.0f, head.getBottom() + 16.0f, false });
-        g.fillRect (0.0f, head.getBottom() - 4.0f, (float) designW, 20.0f);
-        g.setColour (juce::Colour (0xff0b0b0b));
-        for (float fx : { 115.0f, 885.0f })
-            g.fillRoundedRectangle (fx - 22.0f, head.getBottom() - 3.0f, 44.0f, 10.0f, 3.0f);
-
-        // Tolex cabinet, lit from above
-        juce::Path shell;
-        shell.addRoundedRectangle (head, 13.0f);
-        g.saveState();
-        g.reduceClipRegion (shell);
-        tolexGrain (g, head, 0x1e71a7);
-        g.setColour (juce::Colours::white.withAlpha (0.045f));
-        g.fillRect (head);
-        g.setGradientFill ({ juce::Colours::white.withAlpha (0.11f), 0.0f, head.getY(), juce::Colours::black.withAlpha (0.4f), 0.0f, head.getBottom(), false });
-        g.fillRect (head);
-        for (int i = 0; i < 10; ++i)   // edges fall away into shadow
-        {
-            g.setColour (juce::Colours::black.withAlpha (0.07f));
-            g.drawRoundedRectangle (head.reduced ((float) i * 0.5f), 13.0f, 10.0f - (float) i);
-        }
-        dryBrush (g, head.withHeight (8.0f), 0xd02, 0.7f);                          // a little wear on the top edge
-        dryBrush (g, head.withTop (head.getBottom() - 6.0f), 0xd03, 0.5f);
-        g.restoreState();
-        g.setColour (juce::Colour (0xff2e2e30));
-        g.drawRoundedRectangle (head, 13.0f, 1.0f);
-
-        // Front face inside silver piping
-        juce::Path faceShape;
-        faceShape.addRoundedRectangle (face, 7.0f);
-        g.saveState();
-        g.reduceClipRegion (faceShape);
-        tolexGrain (g, face, 0xface);
-        g.setColour (juce::Colours::black.withAlpha (0.3f));
-        g.fillRect (face);
-        g.restoreState();
-        g.setColour (juce::Colours::black.withAlpha (0.8f));
-        g.drawRoundedRectangle (face.reduced (2.2f), 6.0f, 1.2f);
-        g.setGradientFill ({ juce::Colour (0xffd6d8dc), 0.0f, face.getY(), juce::Colour (0xff85878c), 0.0f, face.getBottom(), false });
-        g.drawRoundedRectangle (face, 7.0f, 2.4f);
-        g.setColour (juce::Colours::white.withAlpha (0.75f));
-        g.drawRoundedRectangle (face.expanded (0.5f), 7.0f, 0.7f);
-
-        // Moulded corner protectors
-        for (int corner = 0; corner < 4; ++corner)
-        {
-            const bool right = corner % 2 == 1, bottom = corner >= 2;
-            const juce::Rectangle<float> cap (right ? head.getRight() - 35.0f : head.getX(), bottom ? head.getBottom() - 35.0f : head.getY(), 35.0f, 35.0f);
-            g.setGradientFill ({ juce::Colour (0xff222224), cap.getX(), cap.getY(), juce::Colour (0xff070708), cap.getRight(), cap.getBottom(), false });
-            g.fillRoundedRectangle (cap, 11.0f);
-            g.setColour (juce::Colour (0xff3c3c3f));
-            g.drawRoundedRectangle (cap, 11.0f, 1.0f);
-            screw (g, cap.getCentre(), 3.0f, 0.4f + (float) corner);
-        }
-
-        // Strap handle with chrome end caps
-        const juce::Rectangle<float> strap (382.0f, 22.0f, 236.0f, 14.0f);
-        g.setGradientFill ({ juce::Colour (0xff232324), 0.0f, strap.getY(), juce::Colour (0xff0c0c0d), 0.0f, strap.getBottom(), false });
-        g.fillRoundedRectangle (strap, 6.0f);
-        g.setColour (juce::Colour (0xff5a5a5c));
-        const float dashes[] = { 4.0f, 3.0f };
-        g.drawDashedLine ({ strap.getX() + 16.0f, strap.getY() + 3.0f, strap.getRight() - 16.0f, strap.getY() + 3.0f }, dashes, 2, 0.6f);
-        for (float hx : { 371.0f, 605.0f })
-        {
-            const juce::Rectangle<float> end (hx, 20.0f, 24.0f, 17.0f);
-            g.setGradientFill ({ juce::Colour (0xfff0f1f3), 0.0f, end.getY(), juce::Colour (0xff7c7e83), 0.0f, end.getBottom(), false });
-            g.fillRoundedRectangle (end, 3.0f);
-            g.setColour (juce::Colour (0xff4a4c50));
-            g.drawRoundedRectangle (end, 3.0f, 0.8f);
-            screw (g, end.getCentre().translated (0.0f, 2.0f), 2.4f, 0.8f);
-        }
-
-        // Bottom bar
-        tolexGrain (g, barArea.toFloat(), 0xba5);
-    }
-
-    frontArt = juce::Image (juce::Image::ARGB, designW * cacheScale, designH * cacheScale, true);
-    {
-        juce::Graphics g (frontArt);
-        scaled (g);
-        art::Lettering logo;
-        logo.build ("Leviathan", gothicFont (100.0f), { 262.0f, 104.0f, 476.0f, 132.0f });
-        logo.drawMoulded (g);
-
-        brushedMetal (g, frontPlate.toFloat(), 0xa1);
-        g.setColour (ink);
-        engravedGroup (g, { 100.0f, 282.0f, 135.0f, 86.0f }, "POWER");
-        engravedGroup (g, { 245.0f, 282.0f, 95.0f, 86.0f }, "GAIN");
-        engravedGroup (g, { 350.0f, 282.0f, 245.0f, 86.0f }, "EQUALISATION");
-        engravedGroup (g, { 605.0f, 282.0f, 245.0f, 86.0f }, "POWER AMP");
-        g.setFont (labelFont (10.0f));
-        g.drawText ("ON", 180, 285, 40, 12, juce::Justification::centred);
-        g.drawText ("INPUT", 857, 285, 50, 12, juce::Justification::centred);
-        g.setFont (labelFont (6.5f));
-        g.drawText ("NON SERVIAM", 852, 358, 60, 9, juce::Justification::centred);
-
-        // Input jack
-        const juce::Point<float> jack (882.0f, 326.0f);
-        juce::Path nut;
-        nut.addPolygon (jack, 6, 14.0f, 0.26f);
-        g.setColour (juce::Colours::black.withAlpha (0.45f));
-        g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f));
-        g.setGradientFill ({ juce::Colour (0xffeceef1), 0.0f, jack.y - 14.0f, juce::Colour (0xff76787d), 0.0f, jack.y + 14.0f, false });
-        g.fillPath (nut);
-        g.setColour (juce::Colour (0xff4a4c50));
-        g.strokePath (nut, juce::PathStrokeType (0.6f));
-        g.setGradientFill ({ juce::Colour (0xff8c8e93), 0.0f, jack.y - 9.0f, juce::Colour (0xffd0d2d6), 0.0f, jack.y + 9.0f, false });
-        g.fillEllipse (juce::Rectangle<float> (18.0f, 18.0f).withCentre (jack));
-        g.setColour (juce::Colour (0xff050505));
-        g.fillEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (jack));
-    }
-
-    rearArt = juce::Image (juce::Image::ARGB, designW * cacheScale, designH * cacheScale, true);
-    {
-        juce::Graphics g (rearArt);
-        scaled (g);
-        brushedMetal (g, rearPlate.toFloat(), 0xa2);
-        g.setColour (ink);
-        g.strokePath (pentagram ({ 172.0f, 324.0f }, 22.0f), juce::PathStrokeType (1.2f));
-        g.strokePath (leviathanCross ({ 262.0f, 352.0f }, 11.0f), juce::PathStrokeType (1.1f));
-        g.setFont (labelFont (9.0f));
-        g.drawText ("666 WATTS", 200, 312, 80, 11, juce::Justification::centredLeft);
-        g.drawText ("ABANDON HOPE", 200, 325, 90, 11, juce::Justification::centredLeft);
-    }
-
-    static const char* const pedalNames[] = { "Suppressor", "Overdrive", "Phaser", "Reverb" };
-    pedalArt = juce::Image (juce::Image::ARGB, designW * cacheScale, designH * cacheScale, true);
-    {
-        juce::Graphics g (pedalArt);
-        scaled (g);
-        g.setColour (juce::Colour (0xff050506));   // board
-        g.fillRect (boardArea);
-        for (int i = 0; i < 4; ++i)
-        {
-            const juce::Rectangle<float> box ((float) pedalX (i), (float) pedalY, (float) pedalW, (float) pedalH);
-            g.setColour (juce::Colours::black);
-            g.fillRoundedRectangle (box.translated (0.0f, 4.0f), 10.0f);
-            g.setGradientFill ({ juce::Colour (0xff2c2d30), 0.0f, box.getY(), juce::Colour (0xff0d0d0e), 0.0f, box.getBottom(), false });
-            g.fillRoundedRectangle (box, 10.0f);
-
-            juce::Path shape;
-            shape.addRoundedRectangle (box, 10.0f);
-            g.saveState();
-            g.reduceClipRegion (shape);
-            dryBrush (g, box, 0xe00 + i, 1.2f, 0.05f + 0.04f * (float) i);
-            dryBrush (g, box.withHeight (14.0f), 0xe10 + i, 3.0f);
-            dryBrush (g, box.withWidth (12.0f), 0xe20 + i, 2.5f, 1.5f);
-            dryBrush (g, box.withLeft (box.getRight() - 12.0f), 0xe30 + i, 2.5f, 1.5f);
-            g.restoreState();
-            g.setColour (juce::Colour (0xff6a6c70));
-            g.drawRoundedRectangle (box, 10.0f, 1.2f);
-
-            art::Lettering name;
-            name.build (pedalNames[i], gothicFont (40.0f), box.withHeight (40.0f).reduced (22.0f, 6.0f));
-            name.drawSilver (g, 0xe40 + i, 0.6f);
-
-            g.setColour (juce::Colour (0xff6a6c70).withAlpha (0.6f));   // rule above the footswitch
-            g.fillRect (box.getX() + 16.0f, box.getBottom() - 86.0f, box.getWidth() - 32.0f, 1.0f);
-        }
-    }
 
     barTitle.build ("Leviathan", gothicFont (40.0f), { 440.0f, 451.0f, 140.0f, 28.0f });
 
@@ -599,25 +456,221 @@ void AmpPanel::drawTubes (juce::Graphics& g) const
     }
 }
 
+//==============================================================================
+// The cached artwork is rendered at the scale it is shown at, so it stays sharp full screen.
+void AmpPanel::setArtScale (float pixelsPerUnit)
+{
+    const int wanted = juce::jlimit (2, 3, (int) std::ceil (pixelsPerUnit - 0.05f));
+    if (wanted != artScale)
+    {
+        artScale = wanted;
+        base = {};
+        viewArt = {};
+        repaint();
+    }
+}
+
+void AmpPanel::renderBase()
+{
+    base = juce::Image (juce::Image::RGB, designW * artScale, designH * artScale, false);
+    juce::Graphics g (base);
+    g.addTransform (juce::AffineTransform::scale ((float) artScale));
+    g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, 0.0f, juce::Colour (0xff121214), 0.0f, (float) designH, false });
+    g.fillAll();
+    const auto head = headArea.toFloat(), face = faceArea.toFloat();
+
+    // Floor: contact shadow and rubber feet
+    g.setGradientFill ({ juce::Colours::black, 0.0f, head.getBottom() - 4.0f, juce::Colour (0xff1a1a1d), 0.0f, head.getBottom() + 16.0f, false });
+    g.fillRect (0.0f, head.getBottom() - 4.0f, (float) designW, 20.0f);
+    g.setColour (juce::Colour (0xff0b0b0b));
+    for (float fx : { 115.0f, 885.0f })
+        g.fillRoundedRectangle (fx - 22.0f, head.getBottom() - 3.0f, 44.0f, 10.0f, 3.0f);
+
+    // Tolex cabinet, lit from above
+    juce::Path shell;
+    shell.addRoundedRectangle (head, 13.0f);
+    g.saveState();
+    g.reduceClipRegion (shell);
+    tolexGrain (g, head, 0x1e71a7);
+    g.setColour (juce::Colours::white.withAlpha (0.045f));
+    g.fillRect (head);
+    g.setGradientFill ({ juce::Colours::white.withAlpha (0.11f), 0.0f, head.getY(), juce::Colours::black.withAlpha (0.4f), 0.0f, head.getBottom(), false });
+    g.fillRect (head);
+    for (int i = 0; i < 10; ++i)   // edges fall away into shadow
+    {
+        g.setColour (juce::Colours::black.withAlpha (0.07f));
+        g.drawRoundedRectangle (head.reduced ((float) i * 0.5f), 13.0f, 10.0f - (float) i);
+    }
+    dryBrush (g, head.withHeight (8.0f), 0xd02, 0.7f);                          // a little wear on the top edge
+    dryBrush (g, head.withTop (head.getBottom() - 6.0f), 0xd03, 0.5f);
+    g.restoreState();
+    g.setColour (juce::Colour (0xff2e2e30));
+    g.drawRoundedRectangle (head, 13.0f, 1.0f);
+
+    // Front face inside silver piping
+    juce::Path faceShape;
+    faceShape.addRoundedRectangle (face, 7.0f);
+    g.saveState();
+    g.reduceClipRegion (faceShape);
+    tolexGrain (g, face, 0xface);
+    g.setColour (juce::Colours::black.withAlpha (0.3f));
+    g.fillRect (face);
+    g.restoreState();
+    g.setColour (juce::Colours::black.withAlpha (0.8f));
+    g.drawRoundedRectangle (face.reduced (2.2f), 6.0f, 1.2f);
+    g.setGradientFill ({ juce::Colour (0xffd6d8dc), 0.0f, face.getY(), juce::Colour (0xff85878c), 0.0f, face.getBottom(), false });
+    g.drawRoundedRectangle (face, 7.0f, 2.4f);
+    g.setColour (juce::Colours::white.withAlpha (0.75f));
+    g.drawRoundedRectangle (face.expanded (0.5f), 7.0f, 0.7f);
+
+    // Moulded corner protectors
+    for (int corner = 0; corner < 4; ++corner)
+    {
+        const bool right = corner % 2 == 1, bottom = corner >= 2;
+        const juce::Rectangle<float> cap (right ? head.getRight() - 35.0f : head.getX(), bottom ? head.getBottom() - 35.0f : head.getY(), 35.0f, 35.0f);
+        g.setGradientFill ({ juce::Colour (0xff222224), cap.getX(), cap.getY(), juce::Colour (0xff070708), cap.getRight(), cap.getBottom(), false });
+        g.fillRoundedRectangle (cap, 11.0f);
+        g.setColour (juce::Colour (0xff3c3c3f));
+        g.drawRoundedRectangle (cap, 11.0f, 1.0f);
+        screw (g, cap.getCentre(), 3.0f, 0.4f + (float) corner);
+    }
+
+    // Strap handle with chrome end caps
+    const juce::Rectangle<float> strap (382.0f, 22.0f, 236.0f, 14.0f);
+    g.setGradientFill ({ juce::Colour (0xff232324), 0.0f, strap.getY(), juce::Colour (0xff0c0c0d), 0.0f, strap.getBottom(), false });
+    g.fillRoundedRectangle (strap, 6.0f);
+    g.setColour (juce::Colour (0xff5a5a5c));
+    const float dashes[] = { 4.0f, 3.0f };
+    g.drawDashedLine ({ strap.getX() + 16.0f, strap.getY() + 3.0f, strap.getRight() - 16.0f, strap.getY() + 3.0f }, dashes, 2, 0.6f);
+    for (float hx : { 371.0f, 605.0f })
+    {
+        const juce::Rectangle<float> end (hx, 20.0f, 24.0f, 17.0f);
+        g.setGradientFill ({ juce::Colour (0xfff0f1f3), 0.0f, end.getY(), juce::Colour (0xff7c7e83), 0.0f, end.getBottom(), false });
+        g.fillRoundedRectangle (end, 3.0f);
+        g.setColour (juce::Colour (0xff4a4c50));
+        g.drawRoundedRectangle (end, 3.0f, 0.8f);
+        screw (g, end.getCentre().translated (0.0f, 2.0f), 2.4f, 0.8f);
+    }
+
+    // Bottom bar
+    tolexGrain (g, barArea.toFloat(), 0xba5);
+}
+
+// The logo and plates of the page being shown; only one page is kept in memory.
+void AmpPanel::renderViewArt()
+{
+    viewArt = juce::Image (juce::Image::ARGB, designW * artScale, designH * artScale, true);
+    viewArtFor = view;
+    juce::Graphics g (viewArt);
+    g.addTransform (juce::AffineTransform::scale ((float) artScale));
+
+    if (view == front)
+    {
+        art::Lettering logo;
+        logo.build ("Leviathan", gothicFont (100.0f), { 262.0f, 104.0f, 476.0f, 132.0f });
+        logo.drawMoulded (g);
+
+        brushedMetal (g, frontPlate.toFloat(), 0xa1);
+        g.setColour (ink);
+        engravedGroup (g, { 100.0f, 282.0f, 135.0f, 86.0f }, "POWER");
+        engravedGroup (g, { 245.0f, 282.0f, 95.0f, 86.0f }, "GAIN");
+        engravedGroup (g, { 350.0f, 282.0f, 245.0f, 86.0f }, "EQUALISATION");
+        engravedGroup (g, { 605.0f, 282.0f, 245.0f, 86.0f }, "POWER AMP");
+        g.setFont (labelFont (10.0f));
+        g.drawText ("ON", 180, 285, 40, 12, juce::Justification::centred);
+        g.drawText ("INPUT", 857, 285, 50, 12, juce::Justification::centred);
+        g.setFont (labelFont (6.5f));
+        g.drawText ("NON SERVIAM", 852, 358, 60, 9, juce::Justification::centred);
+
+        // Input jack
+        const juce::Point<float> jack (882.0f, 326.0f);
+        juce::Path nut;
+        nut.addPolygon (jack, 6, 14.0f, 0.26f);
+        g.setColour (juce::Colours::black.withAlpha (0.45f));
+        g.fillPath (nut, juce::AffineTransform::translation (0.0f, 1.5f));
+        g.setGradientFill ({ juce::Colour (0xffeceef1), 0.0f, jack.y - 14.0f, juce::Colour (0xff76787d), 0.0f, jack.y + 14.0f, false });
+        g.fillPath (nut);
+        g.setColour (juce::Colour (0xff4a4c50));
+        g.strokePath (nut, juce::PathStrokeType (0.6f));
+        g.setGradientFill ({ juce::Colour (0xff8c8e93), 0.0f, jack.y - 9.0f, juce::Colour (0xffd0d2d6), 0.0f, jack.y + 9.0f, false });
+        g.fillEllipse (juce::Rectangle<float> (18.0f, 18.0f).withCentre (jack));
+        g.setColour (juce::Colour (0xff050505));
+        g.fillEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (jack));
+    }
+    else if (view == back)
+    {
+        brushedMetal (g, rearPlate.toFloat(), 0xa2);
+        g.setColour (ink);
+        g.strokePath (pentagram ({ 172.0f, 324.0f }, 22.0f), juce::PathStrokeType (1.2f));
+        g.strokePath (leviathanCross ({ 262.0f, 352.0f }, 11.0f), juce::PathStrokeType (1.1f));
+        g.setFont (labelFont (9.0f));
+        g.drawText ("666 WATTS", 200, 312, 80, 11, juce::Justification::centredLeft);
+        g.drawText ("ABANDON HOPE", 200, 325, 90, 11, juce::Justification::centredLeft);
+    }
+    else
+    {
+        static const char* const pedalNames[] = { "Suppressor", "Overdrive", "Phaser", "Reverb" };
+        g.setColour (juce::Colour (0xff050506));   // board
+        g.fillRect (boardArea);
+        for (int i = 0; i < 4; ++i)
+        {
+            const juce::Rectangle<float> box ((float) pedalX (i), (float) pedalY, (float) pedalW, (float) pedalH);
+            g.setColour (juce::Colours::black);
+            g.fillRoundedRectangle (box.translated (0.0f, 4.0f), 10.0f);
+            g.setGradientFill ({ juce::Colour (0xff2c2d30), 0.0f, box.getY(), juce::Colour (0xff0d0d0e), 0.0f, box.getBottom(), false });
+            g.fillRoundedRectangle (box, 10.0f);
+
+            juce::Path shape;
+            shape.addRoundedRectangle (box, 10.0f);
+            g.saveState();
+            g.reduceClipRegion (shape);
+            dryBrush (g, box, 0xe00 + i, 1.2f, 0.05f + 0.04f * (float) i);
+            dryBrush (g, box.withHeight (14.0f), 0xe10 + i, 3.0f);
+            dryBrush (g, box.withWidth (12.0f), 0xe20 + i, 2.5f, 1.5f);
+            dryBrush (g, box.withLeft (box.getRight() - 12.0f), 0xe30 + i, 2.5f, 1.5f);
+            g.restoreState();
+            g.setColour (juce::Colour (0xff6a6c70));
+            g.drawRoundedRectangle (box, 10.0f, 1.2f);
+
+            art::Lettering name;
+            name.build (pedalNames[i], gothicFont (40.0f), box.withHeight (40.0f).reduced (22.0f, 6.0f));
+            name.drawSilver (g, 0xe40 + i, 0.6f);
+
+            g.setColour (juce::Colour (0xff6a6c70).withAlpha (0.6f));   // rule above the footswitch
+            g.fillRect (box.getX() + 16.0f, box.getBottom() - 86.0f, box.getWidth() - 32.0f, 1.0f);
+        }
+    }
+}
+
+void AmpPanel::setFullScreenShown (bool on)
+{
+    fullScreenButton->setToggleState (on, juce::dontSendNotification);
+    fullScreenButton->setTooltip (on ? "Leave full screen (Esc)" : "Full screen (F)");
+}
+
 void AmpPanel::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colours::black);
+    if (base.isNull())
+        renderBase();
+    if (viewArt.isNull() || viewArtFor != view)
+        renderViewArt();
+
     const bool live = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f;
     const float fury = live ? glow : 0.0f;
     const auto win = windowArea.toFloat();
 
-    g.drawImage (base, getLocalBounds().toFloat());   // cabinet, face, piping, handle
+    g.drawImage (base, getLocalBounds().toFloat());   // backdrop, cabinet, face, piping, handle
 
     if (view == pedals)
     {
-        drawCached (g, pedalArt, boardArea);
+        drawCached (g, viewArt, boardArea, artScale);
         drawPedalLights (g);
         g.setColour (juce::Colour (0xff55575b));
         g.drawRect (boardArea, 2);
     }
     else if (view == front)
     {
-        drawCached (g, frontArt, faceArea);   // logo and control plate
+        drawCached (g, viewArt, faceArea, artScale);   // logo and control plate
 
         // Jewel lamp
         const juce::Rectangle<float> lamp (189.0f, 315.0f, 22.0f, 22.0f);
@@ -663,7 +716,7 @@ void AmpPanel::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xff55575b));
         g.drawRect (windowArea, 1);
 
-        drawCached (g, rearArt, faceArea.withTop (rearPlate.getY() - 6));
+        drawCached (g, viewArt, faceArea.withTop (rearPlate.getY() - 6), artScale);
     }
 
     // Bottom bar
@@ -738,14 +791,113 @@ void AmpPanel::drawPedalLights (juce::Graphics& g) const
 LeviathanEditor::LeviathanEditor (LeviathanProcessor& p) : AudioProcessorEditor (p), panel (p)
 {
     addAndMakeVisible (panel);
+    panel.onFullScreen = [this] { toggleFullScreen(); };
+    setWantsKeyboardFocus (true);
     setResizable (true, true);
-    getConstrainer()->setFixedAspectRatio ((double) AmpPanel::designW / AmpPanel::designH);
-    setResizeLimits (700, 364, 2000, 1040);
+    setAspectLocked (true);
     setSize (AmpPanel::designW, AmpPanel::designH);
+}
+
+LeviathanEditor::~LeviathanEditor()
+{
+    if (kiosk)
+        juce::Desktop::getInstance().setKioskModeComponent (nullptr);
+}
+
+void LeviathanEditor::setAspectLocked (bool locked)
+{
+    getConstrainer()->setFixedAspectRatio (locked ? (double) AmpPanel::designW / AmpPanel::designH : 0.0);
+    if (locked)
+        setResizeLimits (700, 364, juce::jmax (2000, maxFillW), juce::jmax (1040, maxFillW * AmpPanel::designH / AmpPanel::designW));
+    else
+        setResizeLimits (700, 364, 16000, 16000);
+}
+
+void LeviathanEditor::paint (juce::Graphics& g)
+{
+    // Any space around the amp (full screen on a taller display) continues the backdrop.
+    const auto area = panel.getBoundsInParent().toFloat();
+    g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, area.getY(), juce::Colour (0xff121214), 0.0f, area.getBottom(), false });
+    g.fillAll();
 }
 
 void LeviathanEditor::resized()
 {
-    panel.setTransform (juce::AffineTransform::scale ((float) getWidth() / (float) AmpPanel::designW));
+    const float scale = juce::jmin ((float) getWidth() / (float) AmpPanel::designW, (float) getHeight() / (float) AmpPanel::designH);
     panel.setBounds (0, 0, AmpPanel::designW, AmpPanel::designH);
+    panel.setTransform (juce::AffineTransform::scale (scale)
+                            .translated (((float) getWidth() - scale * (float) AmpPanel::designW) * 0.5f,
+                                         ((float) getHeight() - scale * (float) AmpPanel::designH) * 0.5f));
+    startTimer (150);   // re-render the artwork for the new size once resizing settles
+}
+
+void LeviathanEditor::timerCallback()
+{
+    stopTimer();
+    double screenScale = 1.0;
+    if (auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+        screenScale = display->scale;
+    refreshArt ((float) screenScale);
+}
+
+void LeviathanEditor::refreshArt (float screenScale)
+{
+    panel.setArtScale (screenScale * panel.getTransform().mat00);
+}
+
+// Standalone app: real full screen, the amp scaled up and centred. In a host the plug-in window
+// belongs to the host, so there the editor grows to the largest size the display allows.
+void LeviathanEditor::toggleFullScreen()
+{
+    auto& desktop = juce::Desktop::getInstance();
+    auto* top = getTopLevelComponent();
+    const bool standalone = juce::JUCEApplicationBase::isStandaloneApp() && top != nullptr && top != this && top->isOnDesktop();
+
+    if (! filling)
+    {
+        restoreW = getWidth();
+        restoreH = getHeight();
+        if (standalone)
+        {
+            kiosk = true;
+            setAspectLocked (false);
+            desktop.setKioskModeComponent (top, false);
+        }
+        else
+        {
+            auto area = juce::Rectangle<int> (0, 0, 1440, 900);
+            if (auto* display = desktop.getDisplays().getDisplayForRect (getScreenBounds()))
+                area = display->userArea;
+            area = area.reduced (16, 44);   // room for the host's title bar and window frame
+            const int w = juce::jmax (700, juce::jmin (area.getWidth(), area.getHeight() * AmpPanel::designW / AmpPanel::designH));
+            maxFillW = w;
+            setAspectLocked (true);
+            setSize (w, w * AmpPanel::designH / AmpPanel::designW);
+        }
+        filling = true;
+    }
+    else
+    {
+        if (kiosk)
+        {
+            desktop.setKioskModeComponent (nullptr);
+            kiosk = false;
+            setAspectLocked (true);
+        }
+        setSize (restoreW, restoreH);
+        filling = false;
+    }
+    panel.setFullScreenShown (filling);
+    grabKeyboardFocus();
+}
+
+bool LeviathanEditor::keyPressed (const juce::KeyPress& key)
+{
+    if ((filling && key == juce::KeyPress::escapeKey)
+        || (juce::JUCEApplicationBase::isStandaloneApp() && key.getTextCharacter() == 'f' && ! key.getModifiers().isAnyModifierKeyDown()))
+    {
+        toggleFullScreen();
+        return true;
+    }
+    return false;
 }

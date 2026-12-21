@@ -428,6 +428,35 @@ int main (int argc, char** argv)
             save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), files[v]);
         }
 
+        // Fill-the-screen toggle (the path a plug-in host gets): grows with the aspect kept, then restores.
+        editor->showView (0);
+        editor->toggleFullScreen();
+        check (editor->isFilling() && editor->getWidth() > AmpPanel::designW
+                   && std::abs (editor->getWidth() * AmpPanel::designH - editor->getHeight() * AmpPanel::designW) <= AmpPanel::designW,
+               "fill screen grows and keeps the aspect");
+        std::cout << "fill screen size: " << editor->getWidth() << " x " << editor->getHeight() << std::endl;
+        editor->toggleFullScreen();
+        check (! editor->isFilling() && editor->getWidth() == AmpPanel::designW && editor->getHeight() == AmpPanel::designH,
+               "fill screen restores the previous size");
+
+        // True full screen on a 16:10 laptop display: the amp is letterboxed and re-rendered sharp.
+        editor->setAspectLocked (false);
+        editor->setSize (1728, 1117);
+        check (editor->getWidth() == 1728 && editor->getHeight() == 1117, "editor fills a 16:10 screen");
+        editor->refreshArt (2.0f);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const auto full = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
+        std::cout << "full screen first paint (renders artwork at 3x): "
+                  << juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) << " ms" << std::endl;
+        save (full, "fullscreen.png");
+        for (int v = 1; v < 3; ++v)
+        {
+            editor->showView (v);
+            const auto t1 = juce::Time::getMillisecondCounterHiRes();
+            editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+            std::cout << "page switch at 3x: " << juce::String (juce::Time::getMillisecondCounterHiRes() - t1, 0) << " ms" << std::endl;
+        }
+
         // App icon (commit as Resources/icon.png).
         juce::Image icon (juce::Image::ARGB, 1024, 1024, true);
         {

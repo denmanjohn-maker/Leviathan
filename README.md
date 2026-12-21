@@ -72,6 +72,15 @@ ear against the records, so treat them as starting points.
 | Leads & ambient | Cathedral Tremolo | Atmospheric black metal | Tremolo-picked wall under a long dark reverb |
 | Leads & ambient | Void Drone | Doom and drone | Rodent fuzz, slow post-cab phaser, long hall |
 
+## Full screen
+
+The arrows in the top-right corner of the window toggle full screen.
+
+- **Standalone app:** real macOS full screen, with the amp scaled up and centred. **F** toggles it, **Esc** leaves.
+- **In a DAW (AU / VST3):** the plug-in window belongs to the host, so the button grows it to the largest size the display allows; press it again (or **Esc**) to go back.
+
+The window can also be resized by dragging its corner.
+
 ## Build
 
 Requires macOS 10.15+, Xcode command line tools and CMake 3.22+. JUCE 8.0.4 is fetched automatically.
