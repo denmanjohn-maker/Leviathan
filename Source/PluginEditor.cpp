@@ -475,13 +475,20 @@ void AmpPanel::renderBase()
     base = juce::Image (juce::Image::RGB, designW * artScale, designH * artScale, false);
     juce::Graphics g (base);
     g.addTransform (juce::AffineTransform::scale ((float) artScale));
-    g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, 0.0f, juce::Colour (0xff121214), 0.0f, (float) designH, false });
-    g.fillAll();
     const auto head = headArea.toFloat(), face = faceArea.toFloat();
+    if (blackBackdrop)   // full screen: the amp sits in the dark
+    {
+        g.fillAll (juce::Colours::black);
+    }
+    else
+    {
+        g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, 0.0f, juce::Colour (0xff121214), 0.0f, (float) designH, false });
+        g.fillAll();
 
-    // Floor: contact shadow and rubber feet
-    g.setGradientFill ({ juce::Colours::black, 0.0f, head.getBottom() - 4.0f, juce::Colour (0xff1a1a1d), 0.0f, head.getBottom() + 16.0f, false });
-    g.fillRect (0.0f, head.getBottom() - 4.0f, (float) designW, 20.0f);
+        // Floor: contact shadow under the rubber feet
+        g.setGradientFill ({ juce::Colours::black, 0.0f, head.getBottom() - 4.0f, juce::Colour (0xff1a1a1d), 0.0f, head.getBottom() + 16.0f, false });
+        g.fillRect (0.0f, head.getBottom() - 4.0f, (float) designW, 20.0f);
+    }
     g.setColour (juce::Colour (0xff0b0b0b));
     for (float fx : { 115.0f, 885.0f })
         g.fillRoundedRectangle (fx - 22.0f, head.getBottom() - 3.0f, 44.0f, 10.0f, 3.0f);
@@ -646,6 +653,12 @@ void AmpPanel::setFullScreenShown (bool on)
 {
     fullScreenButton->setToggleState (on, juce::dontSendNotification);
     fullScreenButton->setTooltip (on ? "Leave full screen (Esc)" : "Full screen (F)");
+    if (blackBackdrop != on)
+    {
+        blackBackdrop = on;
+        base = {};
+        repaint();
+    }
 }
 
 void AmpPanel::paint (juce::Graphics& g)
@@ -815,7 +828,12 @@ void LeviathanEditor::setAspectLocked (bool locked)
 
 void LeviathanEditor::paint (juce::Graphics& g)
 {
-    // Any space around the amp (full screen on a taller display) continues the backdrop.
+    // Any space around the amp (full screen on a taller display) continues the backdrop: black full screen.
+    if (filling)
+    {
+        g.fillAll (juce::Colours::black);
+        return;
+    }
     const auto area = panel.getBoundsInParent().toFloat();
     g.setGradientFill ({ juce::Colour (0xff2c2d31), 0.0f, area.getY(), juce::Colour (0xff121214), 0.0f, area.getBottom(), false });
     g.fillAll();
@@ -888,6 +906,7 @@ void LeviathanEditor::toggleFullScreen()
         filling = false;
     }
     panel.setFullScreenShown (filling);
+    repaint();
     grabKeyboardFocus();
 }
 

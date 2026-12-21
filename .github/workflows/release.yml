@@ -1,0 +1,85 @@
+name: Release
+
+# Push a tag like v0.1.0 (matching the version in CMakeLists.txt) to build the installer and publish
+# it as a GitHub Release. The installer is signed and notarized when the signing secrets exist,
+# and unsigned otherwise:
+#   MACOS_CERTIFICATES_P12       base64 of a .p12 holding the Developer ID Application and Installer certificates
+#   MACOS_CERTIFICATES_PASSWORD  the .p12 password
+#   NOTARY_KEY_P8                base64 of an App Store Connect API key (.p8)
+#   NOTARY_KEY_ID, NOTARY_ISSUER_ID
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: macOS installer
+    runs-on: macos-latest
+    env:
+      CERTIFICATES_P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
+      CERTIFICATES_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}
+      NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+      NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the project version
+        run: |
+          version="$(sed -nE 's/^project\(Leviathan VERSION ([0-9]+(\.[0-9]+)*).*/\1/p' CMakeLists.txt)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Smoke test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Import signing certificates
+        if: env.CERTIFICATES_P12 != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          echo "$CERTIFICATES_P12" | base64 --decode > "$RUNNER_TEMP/certificates.p12"
+          security import "$RUNNER_TEMP/certificates.p12" -k "$keychain" -P "$CERTIFICATES_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/pkgbuild
+          rm "$RUNNER_TEMP/certificates.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          application="$(security find-identity -v "$keychain" | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+          installer="$(security find-identity -v "$keychain" | awk -F'"' '/Developer ID Installer/ { print $2; exit }')"
+          if [ -z "$application" ] || [ -z "$installer" ]; then
+            echo "::error::The .p12 must hold both a Developer ID Application and a Developer ID Installer certificate"
+            exit 1
+          fi
+          echo "DEVELOPER_ID_APPLICATION=$application" >> "$GITHUB_ENV"
+          echo "DEVELOPER_ID_INSTALLER=$installer" >> "$GITHUB_ENV"
+
+      - name: Prepare notarization key
+        if: env.CERTIFICATES_P12 != '' && env.NOTARY_KEY_P8 != ''
+        run: |
+          echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          echo "NOTARY_KEY_FILE=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+
+      - name: Build installer
+        run: Installer/build-pkg.sh
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp Installer/uninstall.command build/installer/Leviathan-uninstall.command
+          gh release create "$GITHUB_REF_NAME" build/installer/*.pkg build/installer/Leviathan-uninstall.command \
+            --title "Leviathan ${GITHUB_REF_NAME#v}" --generate-notes

@@ -439,7 +439,8 @@ int main (int argc, char** argv)
         check (! editor->isFilling() && editor->getWidth() == AmpPanel::designW && editor->getHeight() == AmpPanel::designH,
                "fill screen restores the previous size");
 
-        // True full screen on a 16:10 laptop display: the amp is letterboxed and re-rendered sharp.
+        // True full screen on a 16:10 laptop display: the amp is letterboxed on black and re-rendered sharp.
+        editor->toggleFullScreen();
         editor->setAspectLocked (false);
         editor->setSize (1728, 1117);
         check (editor->getWidth() == 1728 && editor->getHeight() == 1117, "editor fills a 16:10 screen");
@@ -449,6 +450,9 @@ int main (int argc, char** argv)
         std::cout << "full screen first paint (renders artwork at 3x): "
                   << juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) << " ms" << std::endl;
         save (full, "fullscreen.png");
+        for (auto corner : { juce::Point<int> (4, 4), juce::Point<int> (4, full.getHeight() - 5),   // letterbox bars (the resize grip sits bottom right)
+                             juce::Point<int> (8, full.getHeight() / 2) })                                          // beside the amp
+            check (full.getPixelAt (corner.x, corner.y) == juce::Colours::black, "full screen backdrop is black");
         for (int v = 1; v < 3; ++v)
         {
             editor->showView (v);
