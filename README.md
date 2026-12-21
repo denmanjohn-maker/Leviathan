@@ -30,6 +30,31 @@ The overdrive, preamp and power amp run oversampled (1x / 2x / 4x / 8x).
 - **Wide** turns the mono amp into a double-tracked stereo image. It is not mono-compatible; use Mono and
   track twice when that matters.
 
+## Presets
+
+Sixteen genre presets plus Default, grouped by genre in the preset menu. The names are allusive; the table says
+whose tone each one is aiming at. They are voiced from what is publicly known about those rigs, not matched by
+ear against the records, so treat them as starting points.
+
+| Genre | Preset | Aiming at | Character |
+|---|---|---|---|
+| Black metal | Northern Frost | Darkthrone, early Mayhem | Raw, thin and trebly; no boost, 1x12, wide |
+| Black metal | Blizzard Tremolo | Immortal | Tighter, scooped, icy |
+| Black metal | Imperial Night | Emperor, Dimmu Borgir | Fuller and polished, EL34, blended cabs |
+| Black metal | Cascadian Haze | Wolves in the Throne Room | Dark, saggy, atmospheric wash |
+| Thrash metal | Bay Area Crunch | 80s Metallica | Scooped mids, tight palm mutes, big depth |
+| Thrash metal | Reign Attack | Slayer | Mid-forward bite, EL34, lots of Snarl |
+| Thrash metal | Rust Precision | Megadeth | Dry, articulate, upper-mid focus |
+| Thrash metal | Teutonic Saw | Kreator, Sodom | Harsher top, +10dB boost |
+| Metalcore | Massachusetts Chug | Killswitch Engage | Boosted, tight, mids present, Punch on |
+| Metalcore | Parkway Breakdown | Parkway Drive | Huge lows, KT88, 8x10 blended in |
+| Metalcore | Lamb Groove | Lamb of God | Dry mid-heavy groove, less gain than it sounds |
+| Metalcore | Modern Djentle | Architects, modern low tunings | Very tight, hard gate, stereo |
+| Death metal | Swedish Chainsaw | Entombed, Dismember | Everything dimed into a boosted overdrive |
+| Death metal | Florida Scoop | Death, Morbid Angel | Scooped, saggy, old-school |
+| Death metal | Cannibal Grind | Cannibal Corpse | Thick low-mid brutality, KT88 |
+| Death metal | Technical Precision | Necrophagist, Obscura | Tight and articulate for fast riffing |
+
 ## Build
 
 Requires macOS 10.15+, Xcode command line tools and CMake 3.22+. JUCE 8.0.4 is fetched automatically.
@@ -73,3 +98,4 @@ PNG (`LeviathanSmokeTest <output-dir>`).
 | Cabinet voicings | `lev::cabVoicings()` in `Source/Dsp.h` |
 | Parameters, ranges, presets | `Source/PluginProcessor.cpp` |
 | Layout and drawing | `Source/PluginEditor.cpp` |
+| Shared artwork (dry-brush, pentagrams, fire, app icon) | `Source/Artwork.h` |

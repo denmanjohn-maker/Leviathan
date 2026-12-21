@@ -141,6 +141,27 @@ int main (int argc, char** argv)
             juce::FileOutputStream out (file);
             check (juce::PNGImageFormat().writeImageToStream (img, out), "write " + file.getFileName());
         }
+
+        auto save = [&dir] (const juce::Image& img, const char* name)
+        {
+            const auto file = dir.getChildFile (name);
+            file.deleteFile();
+            juce::FileOutputStream out (file);
+            check (juce::PNGImageFormat().writeImageToStream (img, out), juce::String ("write ") + name);
+        };
+
+        // A later animation frame, to confirm the flames move.
+        editor->showRear (false);
+        editor->setAnimationTime (0.8f);
+        save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "front-later.png");
+
+        // App icon (commit as Resources/icon.png).
+        juce::Image icon (juce::Image::ARGB, 1024, 1024, true);
+        {
+            juce::Graphics g (icon);
+            art::drawAppIcon (g, 1024.0f);
+        }
+        save (icon, "icon.png");
     }
 
     std::cout << (failures == 0 ? "ALL OK" : "FAILURES: " + juce::String (failures)) << std::endl;

@@ -2,6 +2,7 @@
 
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "PluginProcessor.h"
+#include "Artwork.h"
 
 class LeviathanLook final : public juce::LookAndFeel_V4
 {
@@ -10,6 +11,8 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float startAngle,
                            float endAngle, juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
+
+    float glow = 0.4f;   // brightness of the knob pentagrams, 0..1
 };
 
 //==============================================================================
@@ -23,6 +26,7 @@ public:
 
     void paint (juce::Graphics&) override;
     void showRear (bool rear) { setView (rear ? back : front); }
+    void setAnimationTime (float seconds) { time = seconds; repaint(); }
 
     static constexpr int designW = 1000, designH = 520;
 
@@ -39,13 +43,15 @@ private:
     void timerCallback() override;
     void chooseIR (int slot);
     void refreshIRButtons();
-    void drawTubes (juce::Graphics&, bool behindGrille) const;
+    void drawTubes (juce::Graphics&, bool behindGrille, float centreX, float spacing) const;
 
     LeviathanProcessor& proc;
     LeviathanLook look;
     View view = front;
-    float glow = 0.0f;
-    juce::Image tolex;
+    float glow = 0.0f, time = 0.0f;
+    juce::Image base, frontArt;
+    art::FireText title, barTitle;
+    const juce::Point<float> sigilCentre { 650.0f, 176.0f };
 
     juce::OwnedArray<juce::Slider> knobs;
     juce::OwnedArray<juce::ToggleButton> switches;
@@ -71,6 +77,7 @@ public:
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colours::black); }
     void resized() override;
     void showRear (bool rear) { panel.showRear (rear); }
+    void setAnimationTime (float seconds) { panel.setAnimationTime (seconds); }
 
 private:
     AmpPanel panel;

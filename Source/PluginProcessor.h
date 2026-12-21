@@ -31,6 +31,7 @@ public:
     void setCurrentProgram (int) override;
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
+    juce::String getProgramGenre (int) const;   // section heading for the preset menu; empty for none
 
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;

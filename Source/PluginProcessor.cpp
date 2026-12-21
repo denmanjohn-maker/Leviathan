@@ -45,28 +45,79 @@ juce::StringArray cabNames()
 
 struct Preset
 {
+    const char* genre;
     const char* name;
     std::vector<std::pair<const char*, float>> values;   // real-world values; everything else resets to default
 };
 
+// Cabinets: 0 Modern, 1 Vintage, 2 Scooped, 3 Dark, 4 Mid Forward, 5 2x12 Open, 6 1x12 Tight, 7 8x10 Deep.
+// Tubes: 0 6L6, 1 EL34, 2 KT88.  Routing: 0 Mono, 1 Stereo, 2 Wide.
 const std::vector<Preset>& presets()
 {
     static const std::vector<Preset> p {
-        { "Default", {} },
-        { "Tight Rhythm",   { { "punish", 1 }, { "gain", 5.5f }, { "bass", 4.5f }, { "mid", 4.0f }, { "treble", 6.5f },
-                              { "presence", 6.5f }, { "depth", 6.0f }, { "gate", 0.45f }, { "feedback", 0.65f } } },
-        { "Abyssal Chug",   { { "punish", 1 }, { "boost", 1 }, { "gain", 6.0f }, { "bass", 6.0f }, { "mid", 3.0f },
-                              { "treble", 7.0f }, { "depth", 8.0f }, { "tube", 2 }, { "cabA", 2 }, { "gate", 0.55f },
-                              { "punch", 1 }, { "routing", 2 } } },
-        { "Brit Crunch",    { { "gain", 5.0f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 6.0f }, { "tube", 1 },
-                              { "snarl", 0.6f }, { "cabA", 1 }, { "feedback", 0.35f }, { "bias", 0.6f } } },
-        { "Doom Wall",      { { "mod", 1 }, { "low", 1 }, { "punish", 1 }, { "gain", 9.0f }, { "bass", 7.5f },
-                              { "mid", 5.5f }, { "treble", 4.5f }, { "sag", 0.8f }, { "tube", 2 }, { "cabA", 3 },
-                              { "cabB", 7 }, { "cabMix", 0.4f }, { "routing", 2 } } },
-        { "Singing Lead",   { { "boost", 1 }, { "punish", 1 }, { "gain", 8.0f }, { "mid", 7.0f }, { "treble", 5.5f },
-                              { "presence", 4.0f }, { "tube", 1 }, { "sag", 0.6f }, { "cabA", 4 }, { "gate", 0.3f } } },
-        { "Edge Of Breakup",{ { "gain", 2.5f }, { "master", 7.0f }, { "bass", 5.5f }, { "mid", 6.0f }, { "treble", 6.0f },
-                              { "bias", 0.7f }, { "sag", 0.6f }, { "cabA", 5 }, { "feedback", 0.3f } } },
+        { "", "Default", {} },
+
+        // --- Black metal
+        { "Black Metal", "Northern Frost",      // raw, thin second-wave buzz
+          { { "gain", 7.5f }, { "bass", 3.0f }, { "mid", 3.5f }, { "treble", 8.5f }, { "presence", 8.0f }, { "depth", 3.0f },
+            { "feedback", 0.2f }, { "sag", 0.5f }, { "snarl", 0.5f }, { "cabA", 6 }, { "gate", 0.15f }, { "routing", 2 } } },
+        { "Black Metal", "Blizzard Tremolo",    // tight, scooped, icy
+          { { "punish", 1 }, { "gain", 6.5f }, { "bass", 4.5f }, { "mid", 3.0f }, { "treble", 7.5f }, { "presence", 7.0f },
+            { "feedback", 0.55f }, { "cabA", 2 }, { "gate", 0.4f }, { "routing", 2 } } },
+        { "Black Metal", "Imperial Night",      // fuller, polished symphonic rhythm
+          { { "punish", 1 }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.5f }, { "presence", 6.0f },
+            { "tube", 1 }, { "cabA", 0 }, { "cabB", 1 }, { "cabMix", 0.4f }, { "gate", 0.4f }, { "routing", 2 } } },
+        { "Black Metal", "Cascadian Haze",      // dark, saggy atmospheric wash
+          { { "mod", 1 }, { "gain", 8.0f }, { "bass", 6.5f }, { "mid", 5.5f }, { "treble", 5.0f }, { "presence", 4.5f },
+            { "sag", 0.8f }, { "bias", 0.65f }, { "feedback", 0.3f }, { "cabA", 3 }, { "cabB", 5 }, { "cabMix", 0.3f },
+            { "gate", 0.1f }, { "routing", 2 } } },
+
+        // --- Thrash metal
+        { "Thrash Metal", "Bay Area Crunch",    // scooped, tight palm mutes
+          { { "punish", 1 }, { "gain", 6.0f }, { "bass", 6.5f }, { "mid", 2.5f }, { "treble", 7.0f }, { "presence", 6.5f },
+            { "depth", 7.5f }, { "feedback", 0.6f }, { "cabA", 2 }, { "gate", 0.4f } } },
+        { "Thrash Metal", "Reign Attack",       // mid-forward bite
+          { { "punish", 1 }, { "gain", 6.5f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 7.0f }, { "presence", 7.0f },
+            { "tube", 1 }, { "snarl", 0.75f }, { "feedback", 0.4f }, { "cabA", 1 }, { "gate", 0.35f } } },
+        { "Thrash Metal", "Rust Precision",     // dry, articulate, upper-mid focus
+          { { "punish", 1 }, { "gain", 5.0f }, { "bass", 4.5f }, { "mid", 5.5f }, { "treble", 6.5f }, { "presence", 6.0f },
+            { "snarl", 0.6f }, { "feedback", 0.8f }, { "sag", 0.15f }, { "cabA", 4 }, { "gate", 0.4f } } },
+        { "Thrash Metal", "Teutonic Saw",       // harsher top, more gain
+          { { "punish", 1 }, { "boost", 1 }, { "gain", 6.0f }, { "bass", 5.0f }, { "mid", 4.0f }, { "treble", 8.0f },
+            { "presence", 7.5f }, { "tube", 1 }, { "snarl", 0.65f }, { "cabA", 0 }, { "gate", 0.5f } } },
+
+        // --- Metalcore
+        { "Metalcore", "Massachusetts Chug",    // boosted, tight, mids present
+          { { "punish", 1 }, { "boost", 1 }, { "gain", 5.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.5f },
+            { "presence", 6.0f }, { "depth", 6.5f }, { "tube", 1 }, { "feedback", 0.65f }, { "punch", 1 },
+            { "cabA", 0 }, { "gate", 0.6f } } },
+        { "Metalcore", "Parkway Breakdown",     // huge low end for breakdowns
+          { { "punish", 1 }, { "gain", 6.5f }, { "bass", 6.5f }, { "mid", 4.5f }, { "treble", 6.5f }, { "depth", 8.5f },
+            { "tube", 2 }, { "feedback", 0.6f }, { "punch", 1 }, { "cabA", 0 }, { "cabB", 7 }, { "cabMix", 0.25f },
+            { "gate", 0.55f } } },
+        { "Metalcore", "Lamb Groove",           // dry mid-heavy groove, less gain than it sounds
+          { { "punish", 1 }, { "gain", 4.5f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 6.0f }, { "presence", 5.0f },
+            { "snarl", 0.5f }, { "feedback", 0.7f }, { "sag", 0.15f }, { "cabA", 4 }, { "gate", 0.4f } } },
+        { "Metalcore", "Modern Djentle",        // very tight low-tuned staccato
+          { { "punish", 1 }, { "boost", 1 }, { "gain", 4.0f }, { "bass", 4.0f }, { "mid", 6.0f }, { "treble", 7.0f },
+            { "presence", 7.0f }, { "depth", 6.0f }, { "tube", 2 }, { "feedback", 0.85f }, { "sag", 0.05f },
+            { "punch", 1 }, { "cabA", 0 }, { "gate", 0.7f }, { "routing", 1 } } },
+
+        // --- Death metal
+        { "Death Metal", "Swedish Chainsaw",    // everything dimed into a boosted overdrive
+          { { "punish", 1 }, { "boost", 1 }, { "low", 1 }, { "mod", 1 }, { "gain", 9.5f }, { "bass", 7.0f },
+            { "mid", 10.0f }, { "treble", 10.0f }, { "presence", 7.0f }, { "snarl", 1.0f }, { "sag", 0.5f },
+            { "feedback", 0.3f }, { "cabA", 1 }, { "gate", 0.5f } } },
+        { "Death Metal", "Florida Scoop",       // scooped, saggy old-school
+          { { "punish", 1 }, { "gain", 7.5f }, { "bass", 6.5f }, { "mid", 2.0f }, { "treble", 7.0f }, { "presence", 6.0f },
+            { "sag", 0.65f }, { "cabA", 2 }, { "gate", 0.45f } } },
+        { "Death Metal", "Cannibal Grind",      // thick low-mid brutality
+          { { "punish", 1 }, { "boost", 1 }, { "gain", 7.5f }, { "bass", 7.0f }, { "mid", 5.5f }, { "treble", 6.0f },
+            { "depth", 7.5f }, { "tube", 2 }, { "snarl", 0.45f }, { "cabA", 0 }, { "cabB", 7 }, { "cabMix", 0.35f },
+            { "gate", 0.55f } } },
+        { "Death Metal", "Technical Precision", // tight and articulate for fast riffing
+          { { "punish", 1 }, { "gain", 5.0f }, { "bass", 4.5f }, { "mid", 6.0f }, { "treble", 6.5f }, { "presence", 6.5f },
+            { "tube", 1 }, { "snarl", 0.4f }, { "feedback", 0.85f }, { "sag", 0.1f }, { "cabA", 4 }, { "gate", 0.55f } } },
     };
     return p;
 }
@@ -401,6 +452,11 @@ int LeviathanProcessor::getNumPrograms() { return (int) presets().size(); }
 const juce::String LeviathanProcessor::getProgramName (int index)
 {
     return juce::isPositiveAndBelow (index, getNumPrograms()) ? presets()[(size_t) index].name : juce::String();
+}
+
+juce::String LeviathanProcessor::getProgramGenre (int index) const
+{
+    return juce::isPositiveAndBelow (index, (int) presets().size()) ? presets()[(size_t) index].genre : juce::String();
 }
 
 void LeviathanProcessor::setCurrentProgram (int index)
