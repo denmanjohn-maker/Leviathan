@@ -117,4 +117,4 @@ against their targets. `LeviathanSmokeTest <output-dir>` also renders the three 
 | Parameters, ranges, presets | `Source/PluginProcessor.cpp` |
 | Layout and drawing | `Source/PluginEditor.cpp` |
 | Suppressor, overdrive, phaser, reverb | `Source/Effects.h` |
-| Shared artwork (dry-brush, pentagrams, lettering, app icon) | `Source/Artwork.h` |
+| Shared artwork (tolex, brushed metal plates, pentagrams, lettering, app icon) | `Source/Artwork.h` |

@@ -205,11 +205,92 @@ public:
         g.strokePath (path, juce::PathStrokeType (0.7f * scale));
     }
 
+    // Off-white moulded plastic badge standing proud of the surface.
+    void drawMoulded (juce::Graphics& g) const
+    {
+        const auto b = path.getBounds();
+        juce::DropShadow (juce::Colours::black.withAlpha (0.9f), 7, { 3, 5 }).drawForPath (g, path);
+        g.setColour (juce::Colour (0xff77797d));                       // underside
+        g.fillPath (path, juce::AffineTransform::translation (1.0f, 2.0f));
+        g.setGradientFill ({ juce::Colour (0xfffbfbf8), 0.0f, b.getY(), juce::Colour (0xffd3d4d1), 0.0f, b.getBottom(), false });
+        g.fillPath (path);
+        g.saveState();
+        g.reduceClipRegion (path);
+        g.setColour (juce::Colours::white.withAlpha (0.9f));           // light catching the top edges
+        g.strokePath (path, juce::PathStrokeType (1.6f), juce::AffineTransform::translation (0.7f, 0.9f));
+        g.restoreState();
+    }
+
     juce::Rectangle<float> getBounds() const { return path.getBounds(); }
 
 private:
     juce::Path path;
 };
+
+//==============================================================================
+inline void screw (juce::Graphics& g, juce::Point<float> c, float r, float slotAngle)
+{
+    g.setColour (juce::Colours::black.withAlpha (0.5f));
+    g.fillEllipse (juce::Rectangle<float> (r * 2.3f, r * 2.3f).withCentre (c.translated (0.0f, r * 0.25f)));
+    g.setGradientFill ({ juce::Colour (0xffd8dade), c.x, c.y - r, juce::Colour (0xff6c6e72), c.x, c.y + r, false });
+    g.fillEllipse (juce::Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c));
+    g.setColour (juce::Colour (0xff2c2d30));
+    const juce::Point<float> d (std::cos (slotAngle) * r * 0.75f, std::sin (slotAngle) * r * 0.75f);
+    g.drawLine ({ c - d, c + d }, juce::jmax (0.6f, r * 0.3f));
+}
+
+// Brushed aluminium plate: fine horizontal brush lines, bevelled edge, a shadow underneath, a screw in each corner.
+inline void brushedMetal (juce::Graphics& g, juce::Rectangle<float> r, juce::int64 seed)
+{
+    juce::DropShadow (juce::Colours::black.withAlpha (0.8f), 5, { 0, 3 }).drawForRectangle (g, r.toNearestInt());
+
+    juce::ColourGradient base (juce::Colour (0xffc9ccd1), 0.0f, r.getY(), juce::Colour (0xffa9acb2), 0.0f, r.getBottom(), false);
+    base.addColour (0.3, juce::Colour (0xffd9dbdf));
+    g.setGradientFill (base);
+    g.fillRoundedRectangle (r, 3.0f);
+
+    g.saveState();
+    g.reduceClipRegion (r.toNearestInt());
+    juce::Random rnd (seed);
+    for (float y = r.getY(); y < r.getBottom(); y += 0.5f)
+        for (int k = 0; k < 9; ++k)
+        {
+            const float x = r.getX() - 60.0f + rnd.nextFloat() * (r.getWidth() + 60.0f), len = 30.0f + 220.0f * rnd.nextFloat();
+            g.setColour ((rnd.nextBool() ? juce::Colours::white : juce::Colours::black).withAlpha (0.03f + 0.07f * rnd.nextFloat()));
+            g.fillRect (x, y, len, 0.5f);
+        }
+    g.restoreState();
+
+    g.setColour (juce::Colours::white.withAlpha (0.8f));
+    g.fillRect (r.getX() + 3.0f, r.getY() + 0.7f, r.getWidth() - 6.0f, 0.9f);
+    g.setColour (juce::Colour (0xff5a5c60));
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+
+    int i = 0;
+    for (auto c : { r.getTopLeft().translated (8.0f, 8.0f), r.getTopRight().translated (-8.0f, 8.0f),
+                    r.getBottomLeft().translated (8.0f, -8.0f), r.getBottomRight().translated (-8.0f, -8.0f) })
+        screw (g, c, 3.2f, 0.5f + 1.3f * (float) i++);
+}
+
+const juce::Colour ink { 0xff161618 };   // engraved legend on the metal plate
+
+// Outlined control group with its caption breaking the bottom edge, engraved in the plate.
+inline void engravedGroup (juce::Graphics& g, juce::Rectangle<float> box, const juce::String& caption)
+{
+    const auto font = labelFont (7.5f);
+    const float w = juce::GlyphArrangement::getStringWidth (font, caption) + 10.0f;
+    juce::Path outline;
+    outline.addRoundedRectangle (box, 4.0f);
+    g.saveState();
+    g.excludeClipRegion (juce::Rectangle<float> (w, 8.0f).withCentre ({ box.getCentreX(), box.getBottom() }).toNearestInt());
+    g.setColour (juce::Colours::white.withAlpha (0.5f));
+    g.strokePath (outline, juce::PathStrokeType (1.0f), juce::AffineTransform::translation (0.0f, 0.7f));
+    g.setColour (ink);
+    g.strokePath (outline, juce::PathStrokeType (1.0f));
+    g.restoreState();
+    g.setFont (font);
+    g.drawText (caption, juce::Rectangle<float> (w + 20.0f, 10.0f).withCentre ({ box.getCentreX(), box.getBottom() }), juce::Justification::centred);
+}
 
 //==============================================================================
 // Dock / Finder icon: a dry-brushed black tile with the glowing pentagram.

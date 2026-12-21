@@ -49,7 +49,7 @@ private:
     LeviathanLook look;
     View view = front;
     float glow = 0.0f;
-    juce::Image base, frontArt, pedalArt;
+    juce::Image base, frontArt, rearArt, pedalArt;
     art::Lettering barTitle;
 
     juce::OwnedArray<juce::Slider> knobs;
