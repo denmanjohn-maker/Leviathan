@@ -78,6 +78,8 @@ public:
     static constexpr int cabGraphPoints = 150;
     static float cabGraphHz (int point) { return CabGraph::hz (point); }
     float cabGraphDb (int curve, int point) const { return cabGraph.db[(size_t) curve][(size_t) point]; }
+    bool clipLampLit (int meter) const { return (meter == 0 ? clipIn : clipOut) > 0; }   // 0 input, 1 output
+    juce::String calibrationReport() const { return calNoteTicks > 0 ? calNote : juce::String(); }   // how the last CAL went, while the bar shows it
     void setFullScreenShown (bool);
     std::function<void()> onFullScreen;
 
@@ -99,6 +101,7 @@ private:
         std::array<int, 2> index { -1, -1 };
         std::array<lev::MicSetup, 2> mic;
         std::array<juce::File, 2> file;
+        std::array<int, 2> revision { 0, 0 };   // of the file: it moves on when one is loaded, the same one again included
         std::array<bool, 2> fromFile { false, false };
         double sampleRate = 0.0;
     };
@@ -171,6 +174,7 @@ private:
     float centsSm = 0.0f;
     std::array<juce::TextButton, 2> irButtons;
     std::array<juce::File, 2> irShown;                               // the file each LOAD IR button is named after
+    std::array<bool, 2> irFailed { false, false };                   // ...and whether it says that file cannot be played
     std::array<std::array<juce::Component*, 3>, 2> micControls {};   // per cabinet: mic, position, distance
     CabGraph cabGraph;
     std::unique_ptr<juce::FileChooser> chooser;

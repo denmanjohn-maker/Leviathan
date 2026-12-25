@@ -1103,7 +1103,9 @@ AmpPanel::~AmpPanel()
     setLookAndFeel (nullptr);
 }
 
-// Every control with an entry in the table gets it as its tooltip (and as its help text for screen readers).
+// Every control with an entry in the table gets it as its tooltip (and as its help text for screen readers), and
+// the heading it has there, or else its parameter's name, as its title: a knob, a list box and a footswitch carry
+// no lettering of their own, so without a title a screen reader has nothing to call them by.
 void AmpPanel::addTips()
 {
     const auto& table = tipTexts();
@@ -1114,6 +1116,17 @@ void AmpPanel::addTips()
                 tips[child] = i;
                 if (auto* client = dynamic_cast<juce::SettableTooltipClient*> (child))
                     client->setTooltip (table[(size_t) i].text);
+
+                const juce::String id (table[(size_t) i].id);
+                juce::String title (table[(size_t) i].heading);
+                if (auto* param = proc.apvts.getParameter (id.startsWith ("channel") ? "channel" : id))
+                {
+                    if (id.startsWith ("channel"))   // three buttons for one parameter
+                        title = param->getName (64) + ": " + param->getAllValueStrings()[id.getTrailingIntValue()];
+                    else if (title.isEmpty())
+                        title = param->getName (64);
+                }
+                child->setTitle (title);
                 break;
             }
 }
@@ -1144,7 +1157,17 @@ juce::String AmpPanel::tipFor (const juce::Component& target) const
                 heading << ": " << TempoBox::format (proc.getTempo()) << (proc.tempoFromHost() ? " BPM, from the host" : " BPM");
             else if (id.startsWith ("loadIR"))
             {
-                const auto file = proc.getUserIR (id.endsWith ("B") ? 1 : 0);
+                const int slot = id.endsWith ("B") ? 1 : 0;
+                const auto file = proc.getUserIR (slot);
+                if (proc.userIRFailed (slot))
+                {
+                    const bool there = file.existsAsFile();
+                    const auto standIn = proc.apvts.getParameter ("cabA")->getAllValueStrings()[0];
+                    return heading + (there ? ": unreadable" : ": missing") + "\n" + file.getFullPathName()
+                           + (there ? " could not be read as an impulse response" : " was not found")
+                           + ", so the " + standIn + " cabinet plays in its place. Click to choose "
+                           + (there ? "another file." : "it again, or another file.");
+                }
                 heading << ": " << (file.existsAsFile() ? file.getFileName() : juce::String ("none loaded"));
             }
             return heading + "\n" + entry.text;
@@ -1395,9 +1418,27 @@ void AmpPanel::refreshIRButtons()
 {
     for (int slot = 0; slot < 2; ++slot)
     {
+        const auto i = (size_t) slot;
         const auto file = proc.getUserIR (slot);
-        irShown[(size_t) slot] = file;
-        irButtons[(size_t) slot].setButtonText (file.existsAsFile() ? file.getFileNameWithoutExtension() : "LOAD IR");
+        auto& b = irButtons[i];
+        irShown[i] = file;
+        irFailed[i] = proc.userIRFailed (slot);
+
+        // A session or preset names its impulse response by where the file was. If it is not there (another Mac,
+        // a folder moved since) or cannot be read, the first cabinet plays in its place: the button says so
+        // instead of going back to LOAD IR as if nothing had been chosen.
+        if (irFailed[i])
+        {
+            b.setButtonText (file.existsAsFile() ? "UNREADABLE" : "MISSING");
+            b.setColour (juce::TextButton::textColourOffId, ember);
+        }
+        else
+        {
+            b.setButtonText (file.existsAsFile() ? file.getFileNameWithoutExtension() : "LOAD IR");
+            b.removeColour (juce::TextButton::textColourOffId);
+        }
+        b.setTitle (juce::String ("Impulse response ") + (slot == 0 ? "A" : "B")
+                    + (! irFailed[i] ? "" : file.existsAsFile() ? ", file unreadable" : ", file missing"));
     }
 }
 
@@ -1438,17 +1479,20 @@ void AmpPanel::timerCallback()
     for (int i = 0; i < 3; ++i)
         channelButtons[(size_t) i].setToggleState (i == channel, juce::dontSendNotification);
 
-    // Meters: instant attack, about 20 dB a second release, clip lamps held for a second and a half
+    // Meters: instant attack, about 20 dB a second release. The clip lamps go by the processor's own latches, which
+    // hold an overload however short until it has been seen here, and then stay lit for a second and a half.
     const float in = audioRunning ? proc.inputLevel.load() : 0.0f, out = audioRunning ? proc.meterOut.load() : 0.0f;
     meterIn = juce::jmax (in, meterIn * 0.93f);
     meterOut = juce::jmax (out, meterOut * 0.93f);
-    clipIn = in >= 1.0f ? 45 : juce::jmax (0, clipIn - 1);
-    clipOut = out >= 1.0f ? 45 : juce::jmax (0, clipOut - 1);
+    const bool inOver = proc.inputClipped.exchange (false), outOver = proc.outputClipped.exchange (false);
+    clipIn = audioRunning && inOver ? 45 : juce::jmax (0, clipIn - 1);
+    clipOut = audioRunning && outOver ? 45 : juce::jmax (0, clipOut - 1);
 
     // Calibration: three seconds of listening, then the outcome stays up for a moment where the output meter is.
     if (calTicks > 0 && --calTicks == 0)
     {
-        calNote = calibrationNote (proc.finishInputCalibration(), audioRunning, proc.apvts.getParameter ("input")->getCurrentValueAsText());
+        const auto outcome = proc.finishInputCalibration();   // sets INPUT: first this, then the reading of it
+        calNote = calibrationNote (outcome, audioRunning, proc.apvts.getParameter ("input")->getCurrentValueAsText());
         calNoteTicks = 105;
         calButton.setToggleState (false, juce::dontSendNotification);
     }
@@ -1476,7 +1520,8 @@ void AmpPanel::timerCallback()
     {
         for (auto* c : micControls[(size_t) slot])
             c->setEnabled (! proc.cabUsesFile (slot));
-        if (proc.getUserIR (slot) != irShown[(size_t) slot])   // a session or preset brought its own file
+        if (proc.getUserIR (slot) != irShown[(size_t) slot]            // a session or preset brought its own file
+            || proc.userIRFailed (slot) != irFailed[(size_t) slot])    // ...which turned out not to be there
             refreshIRButtons();
     }
     if (view == cab)
@@ -1572,11 +1617,13 @@ void AmpPanel::updateCabGraph()
         const bool fromFile = proc.cabUsesFile (slot);
         const auto mic = proc.micSetup (slot);
         const auto file = fromFile ? proc.getUserIR (slot) : juce::File();
+        const int revision = fromFile ? proc.cabRevision (slot) : 0;   // a file changed on disk and loaded again keeps its name
 
-        if (index == graph.index[i] && fromFile == graph.fromFile[i] && file == graph.file[i]
+        if (index == graph.index[i] && fromFile == graph.fromFile[i] && file == graph.file[i] && revision == graph.revision[i]
             && std::abs (fs - graph.sampleRate) < 0.5 && (fromFile || mic.matches (graph.mic[i])))
             continue;
         graph.index[i] = index;   graph.fromFile[i] = fromFile;   graph.file[i] = file;   graph.mic[i] = mic;
+        graph.revision[i] = revision;
 
         // The impulse response as the convolver plays it: all of a loaded file (its first channel), less whatever
         // lies under -80 dB at either end.
@@ -1593,6 +1640,26 @@ void AmpPanel::updateCabGraph()
             while (end > start + 1 && std::abs (x[end - 1]) < floor) --end;
             d = x + start;
             n = end - start;
+
+            // A file made at another rate than the session's is brought to that rate by the convolver before it
+            // plays, with a plain interpolator that dulls the top (a cabinet made at 44.1 kHz is 1 dB down at
+            // 10 kHz in a 48 kHz session) and with that changes the level the convolver then sets (a bright file
+            // comes out 2 dB louder). The graph is to show what is heard, so it takes the same step by the same means.
+            if (! juce::approximatelyEqual (rate, fs))
+            {
+                juce::AudioBuffer<float> trimmed (1, n);
+                trimmed.copyFrom (0, 0, d, n);
+                juce::MemoryAudioSource source (trimmed, false);
+                juce::ResamplingAudioSource resampler (&source, false, 1);
+                const double ratio = rate / fs;
+                n = juce::roundToInt (juce::jmax (1.0, (double) n / ratio));
+                resampler.setResamplingRatio (ratio);
+                resampler.prepareToPlay (n, rate);
+                ir.setSize (1, n);
+                resampler.getNextAudioBlock ({ &ir, 0, n });
+                d = ir.getReadPointer (0);
+                rate = fs;
+            }
         }
         else
         {

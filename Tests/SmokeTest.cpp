@@ -763,60 +763,109 @@ void tunerTests()
         check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 110.0f)) < 2.0f, "tuner: reads " + juce::String (r.hz, 2) + " Hz for 110 after being read from another thread");
     }
 
-    // A second input is averaged in, so the guitar is heard on whichever one it is plugged into.
+    // With a second input the tuner listens to one of the two, the louder: the guitar is heard on whichever one it
+    // is plugged into, on both, on both in opposite polarity (which cancel to nothing when added), and beside
+    // something quieter on the other.
     {
-        std::vector<float> guitar (24000), nothing (24000, 0.0f);
+        std::vector<float> guitar (24000), nothing (24000, 0.0f), inverted (24000), other (24000);
         for (size_t i = 0; i < guitar.size(); ++i)
+        {
             guitar[i] = stringTone (146.83, (int) i, 48000.0);
-        for (int side = 0; side < 2; ++side)
+            inverted[i] = -guitar[i];
+            other[i] = 0.25f * stringTone (207.65, (int) i, 48000.0);   // another note, 12 dB under the guitar
+        }
+        const auto reads = [] (const std::vector<float>& left, const std::vector<float>& right)
         {
             lev::Tuner two;
             two.prepare (48000.0);
-            two.push (side == 0 ? guitar.data() : nothing.data(), side == 0 ? nothing.data() : guitar.data(), 24000);
+            for (size_t pos = 0; pos < left.size(); pos += 256)
+                two.push (left.data() + pos, right.data() + pos, (int) juce::jmin ((size_t) 256, left.size() - pos));
             const auto r = two.analyseNow();
-            check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 146.83f)) < 2.0f, juce::String ("tuner: does not hear the ") + (side == 0 ? "left" : "right") + " of two inputs");
-        }
+            return r.valid && std::abs (1200.0f * std::log2 (r.hz / 146.83f)) < 2.0f;
+        };
+        check (reads (guitar, nothing), "tuner: does not hear the left of two inputs");
+        check (reads (nothing, guitar), "tuner: does not hear the right of two inputs");
+        check (reads (guitar, guitar), "tuner: does not hear a guitar on both inputs");
+        check (reads (guitar, inverted), "tuner: a guitar on two inputs in opposite polarity cancels to nothing");
+        check (reads (guitar, other) && reads (other, guitar), "tuner: does not go by the louder of two inputs");
     }
 }
 
 void transposeTests()
 {
+    // A note a second and a half long, shifted: how far off its pitch comes out, how much of the output is the
+    // shifted note rather than splice noise, and the most pairs of samples any one splice search compared.
+    struct Shifted { float cents = 1000.0f, purity = 0.0f; int search = 0; bool valid = false; };
+    const auto shift = [] (float fs, int semis, double hz)
+    {
+        Shifted result;
+        lev::Transposer tr;
+        tr.prepare (fs);
+        tr.setSemitones (semis);
+        lev::Tuner tuner;
+        tuner.prepare (fs);
+        const int n = (int) (1.5f * fs), skip = n / 3;
+        std::vector<float> y ((size_t) n);
+        for (int i = 0; i < n; ++i)
+        {
+            y[(size_t) i] = tr.process (stringTone (hz, i, fs));
+            result.search = juce::jmax (result.search, tr.lastSearchCost());
+        }
+        const double want = hz * std::pow (2.0, semis / 12.0);
+
+        tuner.push (y.data() + skip, n - skip);
+        const auto r = tuner.analyseNow();
+        result.valid = r.valid;
+        if (r.valid)
+            result.cents = 1200.0f * std::log2 (r.hz / (float) want);
+        std::vector<float> settled (y.begin() + skip, y.end());
+        double total = 0.0, partials = 0.0;
+        for (auto v : settled) total += (double) v * v;
+        total = std::sqrt (total / (double) settled.size());
+        for (int k : { 1, 2, 3, 5 })
+        {
+            float best = 0.0f;   // the detector's pitch can sit a hair off: search around each partial
+            for (double off = -0.6; off <= 0.6; off += 0.05)
+                best = juce::jmax (best, tone (settled, want * k * (1.0 + off / 100.0), fs));
+            partials += 0.5 * (double) best * best;
+        }
+        result.purity = (float) (std::sqrt (partials) / total);
+        return result;
+    };
+
     const float fs = 48000.0f;
     for (int semis : { -12, -7, -5, -2, -1, 1, 2, 5, 7, 12 })
         for (double hz : { 82.41, 196.0, 329.63 })
         {
-            lev::Transposer tr;
-            tr.prepare (fs);
-            tr.setSemitones (semis);
-            lev::Tuner tuner;
-            tuner.prepare (fs);
-            const int n = 72000;
-            std::vector<float> y ((size_t) n);
-            for (int i = 0; i < n; ++i) y[(size_t) i] = tr.process (stringTone (hz, i, fs));
-            const double want = hz * std::pow (2.0, semis / 12.0);
-
-            // Pitch, and how much of the output is the shifted note rather than splice noise
-            tuner.push (y.data() + 24000, n - 24000);
-            const auto r = tuner.analyseNow();
-            const float error = r.valid ? 1200.0f * std::log2 (r.hz / (float) want) : 1000.0f;
-            std::vector<float> settled (y.begin() + 24000, y.end());
-            double total = 0.0, partials = 0.0;
-            for (auto v : settled) total += (double) v * v;
-            total = std::sqrt (total / (double) settled.size());
-            for (int k : { 1, 2, 3, 5 })
-            {
-                float best = 0.0f;   // the detector's pitch can sit a hair off: search around each partial
-                for (double off = -0.6; off <= 0.6; off += 0.05)
-                    best = juce::jmax (best, tone (settled, want * k * (1.0 + off / 100.0), fs));
-                partials += 0.5 * (double) best * best;
-            }
-            const float purity = (float) (std::sqrt (partials) / total);
+            const auto r = shift (fs, semis, hz);
             if (hz < 100.0)
-                std::cout << "transpose " << juce::String (semis).paddedLeft (' ', 3) << ": low E reads " << juce::String (error, 1)
-                          << " cents off, " << juce::roundToInt (100.0f * purity) << "% of the output is the shifted note" << std::endl;
-            check (r.valid && std::abs (error) < 8.0f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: pitch off by " + juce::String (error, 1) + " cents");
-            check (purity > 0.8f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: splices audible (" + juce::String (purity, 2) + ")");
+                std::cout << "transpose " << juce::String (semis).paddedLeft (' ', 3) << ": low E reads " << juce::String (r.cents, 1)
+                          << " cents off, " << juce::roundToInt (100.0f * r.purity) << "% of the output is the shifted note" << std::endl;
+            check (r.valid && std::abs (r.cents) < 8.0f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: pitch off by " + juce::String (r.cents, 1) + " cents");
+            check (r.purity > 0.8f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: splices audible (" + juce::String (r.purity, 2) + ")");
         }
+
+    // A splice search is done inside one call of process(), so its size is what a short buffer has to carry. It may
+    // not grow with the sample rate: stepping through every sample, a search at 192 kHz compared 1.1 million pairs
+    // of samples where one at 48 kHz compares 73,000. Looking at the waveform more coarsely there must not cost the
+    // shifted note its pitch or let the splices be heard.
+    for (float rate : { 44100.0f, 48000.0f, 96000.0f, 192000.0f })
+    {
+        int most = 0;
+        for (int semis : { -12, -5, 7, 12 })
+            for (double hz : { 110.0, 246.94 })
+            {
+                const auto r = shift (rate, semis, hz);
+                most = juce::jmax (most, r.search);
+                const auto what = "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz, "
+                                  + juce::String (juce::roundToInt (rate)) + " Hz rate: ";
+                check (r.valid && std::abs (r.cents) < 8.0f, what + "pitch off by " + juce::String (r.cents, 1) + " cents");
+                check (r.purity > 0.8f, what + "splices audible (" + juce::String (r.purity, 2) + ")");
+            }
+        std::cout << "transpose at " << juce::roundToInt (rate) << " Hz: a splice search compares up to " << most << " pairs of samples" << std::endl;
+        check (most > 10000 && most < 100000, "transpose at " + juce::String (juce::roundToInt (rate)) + " Hz: one splice search compares "
+                                              + juce::String (most) + " pairs of samples in a single call");
+    }
 
     // Shifting up, the tap being faded out must never run past the write head into audio from a ring ago. A plucked
     // note (it dies away, so the shortest splice wins) follows a loud marker: any stale read lets the marker through.
@@ -1553,12 +1602,32 @@ void tempoTests (juce::AudioProcessor& p)
         check (juce::exactlyEqual (whole[(size_t) (0.05 * fs)], 0.0f), "a metronome tick lasts longer than 40 ms");
     }
 
+    // A change of tempo moves the tick that is already on its way. From 40 to 300 BPM a tenth of a second after a
+    // tick: 14/15 of the beat are left, which at 300 BPM is 8960 samples and not the 67200 left of the old beat.
+    {
+        lev::Metronome m;
+        m.prepare (48000.0);
+        std::vector<float> out (60000, 0.0f);
+        float* channel = out.data();
+        m.process (&channel, 1, 4800, 40.0f);
+        channel = out.data() + 4800;
+        m.process (&channel, 1, (int) out.size() - 4800, 300.0f);
+        const auto starts = tickStarts (out);
+        check (starts.size() >= 4 && starts[0] == 0 && std::abs (starts[1] - (4800 + 8960)) <= 1,
+               "metronome: after a change from 40 to 300 BPM the next tick comes at sample "
+               + juce::String (starts.size() > 1 ? starts[1] : -1) + ", not 13760");
+        check (starts.size() >= 4 && starts[2] - starts[1] == 9600 && starts[3] - starts[2] == 9600,
+               "metronome: the ticks after a change of tempo are not a beat apart at the new tempo");
+    }
+
     // The plug-in's own tempo: limits, taps, saved with the session, left alone by presets.
     check (! proc.tempoFromHost(), "a tempo is reported from a host that is not there");
     proc.setTempo (500.0f);
     check (juce::exactlyEqual (proc.getTempo(), 300.0f), "tempo is not held to 300");
     proc.setTempo (10.0f);
     check (juce::exactlyEqual (proc.getTempo(), 40.0f), "tempo is not held to 40");
+    proc.setTempo (std::numeric_limits<float>::quiet_NaN());
+    check (juce::exactlyEqual (proc.getTempo(), 40.0f), "a tempo that is no number is taken: the tempo now reads " + juce::String (proc.getTempo(), 1));
     for (double t : { 10000.0, 10400.0, 10800.0, 11200.0 })
         proc.tapTempo (t);
     check (std::abs (proc.getTempo() - 150.0f) < 0.01f, "tapping the plug-in: tempo is " + juce::String (proc.getTempo(), 2));
@@ -1728,12 +1797,185 @@ void userPresetTests (juce::AudioProcessor& p)
            "user preset: deleting Riff #2 removed another preset");
     check (proc.deleteUserPreset ("Riff 2") && LeviathanProcessor::getUserPresetNames().isEmpty(), "user preset: deleting Riff 2 failed");
 
+    // A new name that only becomes an existing preset's once the characters a file name cannot hold are taken out
+    // of it must not write over that preset: "Riff #2" typed with "Riff 2" there is saved beside it.
+    setParam (p, "channel", 1.0f);
+    check (proc.saveUserPreset ("Riff 2"), "user preset: saving Riff 2 again failed");
+    setParam (p, "channel", 2.0f);
+    check (proc.saveUserPreset ("Riff #2"), "user preset: saving Riff #2 beside Riff 2 failed");
+    const auto beside = proc.getCurrentUserPreset();
+    check (LeviathanProcessor::getUserPresetNames().size() == 2 && beside != "Riff 2",
+           "user preset: Riff #2 was saved over Riff 2 (now listed: " + LeviathanProcessor::getUserPresetNames().joinIntoString (", ") + ")");
+    setParam (p, "channel", 0.0f);
+    check (proc.loadUserPreset ("Riff 2") && channel() == 1, "user preset: Riff 2 now holds what was saved as Riff #2");
+    check (proc.loadUserPreset (beside) && channel() == 2, "user preset: what was saved as Riff #2 is not under " + beside);
+
+    // The name of a preset that is there, in whatever case, is that preset: it is replaced, as the dialog says.
+    setParam (p, "channel", 0.0f);
+    check (proc.saveUserPreset ("riff 2") && LeviathanProcessor::getUserPresetNames().size() == 2, "user preset: riff 2 was not saved over Riff 2");
+    check (proc.getCurrentUserPreset() == "Riff 2", "user preset: after saving over Riff 2 the current preset is " + proc.getCurrentUserPreset());
+    setParam (p, "channel", 2.0f);
+    check (proc.loadUserPreset ("Riff 2") && channel() == 0, "user preset: saving under an existing name did not replace it");
+    for (const auto& each : LeviathanProcessor::getUserPresetNames())
+        proc.deleteUserPreset (each);
+    check (LeviathanProcessor::getUserPresetNames().isEmpty(), "user preset: could not clear up after the name tests");
+
+    // On a disk that tells "Echo" from "echo" (not the usual Mac one) both can be there, put in by hand. Each is
+    // then chosen by its own name: the spelling as given comes first, the match in any case only after it.
+    setParam (p, "channel", 1.0f);
+    check (proc.saveUserPreset ("Echo"), "user preset: saving Echo failed");
+    setParam (p, "channel", 2.0f);
+    check (proc.saveUserPreset ("Other"), "user preset: saving Other failed");
+    dir.getChildFile ("Other.levpreset").moveFileTo (dir.getChildFile ("echo.levpreset"));
+    if (LeviathanProcessor::getUserPresetNames().size() == 2)   // the disk keeps the two apart
+    {
+        setParam (p, "channel", 0.0f);
+        check (proc.loadUserPreset ("echo") && channel() == 2 && proc.getCurrentUserPreset() == "echo",
+               "user preset: with Echo and echo both there, choosing echo loaded " + proc.getCurrentUserPreset());
+        check (proc.loadUserPreset ("Echo") && channel() == 1 && proc.getCurrentUserPreset() == "Echo",
+               "user preset: with Echo and echo both there, choosing Echo loaded " + proc.getCurrentUserPreset());
+        check (proc.deleteUserPreset ("echo") && dir.getChildFile ("Echo.levpreset").existsAsFile() && ! dir.getChildFile ("echo.levpreset").existsAsFile(),
+               "user preset: deleting echo removed Echo");
+    }
+    for (const auto& each : LeviathanProcessor::getUserPresetNames())
+        proc.deleteUserPreset (each);
+    check (dir.findChildFiles (juce::File::findFiles, false, "*.levpreset").isEmpty(), "user preset: could not clear up after the case tests");
+
     // A name with nothing in it that can go into a file name is turned down, not saved as a file that cannot be loaded.
     for (auto* unusable : { "???", "  ", "", "/:*", "..." })
         check (! proc.saveUserPreset (unusable), "user preset: saved under the unusable name '" + juce::String (unusable) + "'");
     check (dir.findChildFiles (juce::File::findFiles, false, "*").isEmpty(), "user preset: an unusable name left a file behind");
     setParam (p, "transpose", 12.0f);
     dir.deleteRecursively();
+}
+
+// "nan" where a number belongs. It parses as a number and no range limit takes it out again, so it would go on into
+// the filters and from there into the sound. Typed text, a preset file and a session all have to turn it away.
+void nonNumberTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    p.setCurrentProgram (0);
+    const auto real = [&proc] (const char* id)
+    {
+        auto* rp = proc.apvts.getParameter (id);
+        return rp->convertFrom0to1 (rp->getValue());
+    };
+    const auto byDefault = [&proc] (const char* id)
+    {
+        auto* rp = proc.apvts.getParameter (id);
+        return rp->convertFrom0to1 (rp->getDefaultValue());
+    };
+    const auto allInRange = [&p, &proc]
+    {
+        juce::StringArray bad;
+        for (auto* param : p.getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+                if (! (rp->getValue() >= 0.0f && rp->getValue() <= 1.0f) || ! std::isfinite (proc.apvts.getRawParameterValue (rp->getParameterID())->load()))
+                    bad.add (rp->getParameterID());
+        return bad.joinIntoString (", ");
+    };
+    const auto soundIsSound = [&p]
+    {
+        const auto r = run (p, false);
+        return std::isfinite (r.peak) && std::isfinite (r.rms) && r.rms > 0.001f && std::isfinite (p.getTailLengthSeconds());
+    };
+
+    // Typed into a host's text field or the plug-in's own.
+    juce::StringArray leaky;
+    for (auto* param : p.getParameters())
+        for (auto* text : { "nan", "NaN", "-nan", "nan dB", "inf", "-inf", "1e999", "", "abc" })
+        {
+            const float v = param->getValueForText (text);
+            if (! (v >= 0.0f && v <= 1.0f))
+                leaky.addIfNotAlreadyThere (dynamic_cast<juce::RangedAudioParameter*> (param)->getParameterID());
+        }
+    check (leaky.isEmpty(), "typed text that is no number gives no usable value for: " + leaky.joinIntoString (", "));
+    const auto typed = [&proc] (const char* id, const char* text)
+    {
+        auto* rp = proc.apvts.getParameter (id);
+        return rp->convertFrom0to1 (rp->getValueForText (text));
+    };
+    for (auto* id : { "gain", "eq3", "input", "delayTime", "cabHiCut" })
+        check (std::abs (typed (id, "nan") - byDefault (id)) < 0.011f,
+               juce::String ("\"nan\" typed for ") + id + " gives " + juce::String (typed (id, "nan"), 3) + ", not its default");
+    check (std::abs (typed ("gain", "7.5") - 7.5f) < 0.011f && std::abs (typed ("eq3", "-6 dB") + 6.0f) < 0.06f
+           && std::abs (typed ("input", "+3") - 3.0f) < 0.06f, "numbers typed for a parameter are no longer taken");
+
+    // A preset file from somewhere else.
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-preset-test");
+    dir.deleteRecursively();
+    LeviathanProcessor::setUserPresetDir (dir);
+    setParam (p, "gain", 3.0f);
+    setParam (p, "eq3", -6.0f);
+    setParam (p, "eqOn", 1.0f);
+    setParam (p, "bass", 2.0f);
+    setParam (p, "mid", 9.0f);
+    setParam (p, "treble", 1.0f);
+    check (proc.saveUserPreset ("Poisoned"), "could not save the preset to spoil");
+    const auto presetFile = dir.getChildFile ("Poisoned.levpreset");
+    if (auto xml = juce::parseXML (presetFile))
+    {
+        for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
+        {
+            const auto id = e->getStringAttribute ("id");
+            if (id == "gain" || id == "eq3") e->setAttribute ("value", "nan");
+            if (id == "treble")              e->setAttribute ("value", "inf");
+            if (id == "mid")                 e->removeAttribute ("value");   // no number at all
+        }
+        check (xml->writeTo (presetFile), "could not write the spoiled preset");
+    }
+    p.setCurrentProgram (5);
+    check (proc.loadUserPreset ("Poisoned"), "a preset with values that are no numbers is not loaded at all");
+    check (allInRange().isEmpty(), "a preset file's \"nan\" reaches: " + allInRange());
+    for (auto* id : { "gain", "eq3", "treble", "mid" })
+        check (std::abs (real (id) - byDefault (id)) < 0.011f,
+               juce::String ("a preset value that is no number leaves ") + id + " at " + juce::String (real (id), 3) + ", not at its default");
+    check (std::abs (real ("bass") - 2.0f) < 0.011f && real ("eqOn") > 0.5f, "the good values of a preset with a bad one are not taken");
+    check (soundIsSound(), "after a preset with values that are no numbers the sound is no longer sound");
+    dir.deleteRecursively();
+
+    // A session. The same parameters in a session with nothing wrong give what to compare the rest with.
+    p.setCurrentProgram (3);
+    setParam (p, "eqOn", 1.0f);
+    setParam (p, "delayOn", 1.0f);
+    setParam (p, "delaySync", 2.0f);   // the delay takes its time from the tempo
+    proc.setTempo (97.0f);
+    juce::MemoryBlock good, bad;
+    p.getStateInformation (good);
+    std::vector<float> wanted;
+    for (auto* param : p.getParameters())
+        wanted.push_back (param->getValue());
+    const juce::StringArray spoiled { "gain", "eq3", "delayTime", "tube", "punish", "input", "micPosA" };
+    if (auto xml = juce::AudioProcessor::getXmlFromBinary (good.getData(), (int) good.getSize()))
+    {
+        int found = 0;
+        for (auto* e : xml->getChildIterator())
+            if (spoiled.contains (e->getStringAttribute ("id")))
+            {
+                e->setAttribute ("value", "nan");
+                ++found;
+            }
+        check (found == spoiled.size(), "test set-up: the session does not hold the parameters to spoil");
+        xml->setAttribute ("tempo", "nan");
+        juce::AudioProcessor::copyXmlToBinary (*xml, bad);
+    }
+    p.setCurrentProgram (0);
+    proc.setTempo (111.0f);
+    p.setStateInformation (bad.getData(), (int) bad.getSize());
+    check (allInRange().isEmpty(), "a session's \"nan\" reaches: " + allInRange());
+    check (juce::exactlyEqual (proc.getTempo(), 111.0f), "a session's tempo that is no number changes the tempo to " + juce::String (proc.getTempo(), 1));
+    for (int i = 0; i < p.getParameters().size(); ++i)
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p.getParameters()[i]);
+        const float expected = spoiled.contains (rp->getParameterID()) ? rp->getDefaultValue() : wanted[(size_t) i];
+        check (std::abs (rp->getValue() - expected) < 1.0e-5f,
+               "a session with values that are no numbers: " + rp->getParameterID() + " is at " + juce::String (rp->getValue(), 4)
+               + ", not at " + juce::String (expected, 4));
+    }
+    check (soundIsSound(), "after a session with values that are no numbers the sound is no longer sound");
+
+    proc.setTempo (120.0f);
+    p.setCurrentProgram (0);
 }
 
 // A fresh plug-in with nothing but the amp and cabinet A in the way.
@@ -2071,6 +2313,219 @@ void cabinetLoadingTests()
         }
         check (during < 1.3f * usual, "offline: a microphone move clicks (a step of " + juce::String (during, 4) + " against " + juce::String (usual, 4) + ")");
     }
+
+    // Offline, a second move made while the first is still fading in waits for that fade (both convolvers of the
+    // slot are sounding) and then comes in over a fade of its own. It is late by one fade at most and never lost:
+    // two fades and a block after it was made, the sound is that of the last setting.
+    {
+        const size_t at = (size_t) block * 40, fade = (size_t) (0.05 * fs);
+        const size_t settled = at + (size_t) block + 2 * fade + 2 * (size_t) block;
+        auto moved = freshAmp (true, 0.3f, fs, block);
+        auto s = playThrough (*moved, std::vector<float> (x.begin(), x.begin() + (long) at), block);
+        setParam (*moved, "micPosA", 0.6f);
+        auto rest = playThrough (*moved, std::vector<float> (x.begin() + (long) at, x.begin() + (long) (at + (size_t) block)), block);
+        s.insert (s.end(), rest.begin(), rest.end());
+        setParam (*moved, "micPosA", 1.0f);   // one block later: the first move is 11 ms into its 50 ms fade
+        rest = playThrough (*moved, std::vector<float> (x.begin() + (long) (at + (size_t) block), x.end()), block);
+        s.insert (s.end(), rest.begin(), rest.end());
+        const auto edge = playThrough (*freshAmp (true, 1.0f, fs, block), x, block);
+
+        const float left = gap (s, edge, settled, x.size());
+        check (left < 1.0e-4f, "offline: a microphone moved twice in two blocks ends " + juce::String (left, 4) + " away from its last setting");
+        float usual = 0.0f, during = 0.0f;
+        for (size_t i = 1; i < s.size(); ++i)
+        {
+            const float step = std::abs (s[i] - s[i - 1]);
+            if (i >= at && i < settled) during = juce::jmax (during, step);
+            else usual = juce::jmax (usual, step);
+        }
+        check (during < 1.3f * usual, "offline: two microphone moves in two blocks click (a step of " + juce::String (during, 4) + " against " + juce::String (usual, 4) + ")");
+    }
+
+    // A session restored after prepareToPlay, with playing starting straight away (no timer has come round, as in a
+    // host that restores and starts at once): the first block already plays the cabinets the session asks for.
+    for (const bool fromFile : { false, true })
+    {
+        juce::File file;
+        const auto asSaved = [&] (juce::AudioProcessor& q)
+        {
+            if (fromFile)
+            {
+                juce::AudioBuffer<float> ir (1, 2400);
+                juce::Random r (9);
+                for (int k = 0; k < ir.getNumSamples(); ++k)
+                    ir.setSample (0, k, (r.nextFloat() * 2.0f - 1.0f) * std::exp (-(float) k / 300.0f));
+                file = writeTestIR (ir, fs);
+                dynamic_cast<LeviathanProcessor&> (q).setUserIR (0, file);
+                setParam (q, "cabA", (float) LeviathanProcessor::userCabIndex());
+            }
+            else
+            {
+                setParam (q, "cabA", 4.0f);
+                setParam (q, "micA", 1.0f);
+                setParam (q, "micDistA", 0.7f);
+            }
+        };
+
+        // The session as a host would hold it, and the sound of a plug-in that had it before prepareToPlay.
+        std::unique_ptr<juce::AudioProcessor> saved (createPluginFilter());
+        saved->setRateAndBufferSizeDetails (fs, block);
+        setParam (*saved, "gateOn", 0.0f);
+        setParam (*saved, "cabMix", 0.0f);
+        asSaved (*saved);
+        juce::MemoryBlock session;
+        saved->getStateInformation (session);
+        saved->prepareToPlay (fs, block);
+        const auto wanted = playThrough (*saved, x, block);
+
+        auto late = freshAmp (false, 0.3f, fs, block);   // prepared with other cabinets, then handed the session
+        late->setStateInformation (session.getData(), (int) session.getSize());
+        const auto got = playThrough (*late, x, block);
+        const float apart = gap (got, wanted, 0, x.size());
+        check (juce::exactlyEqual (apart, 0.0f), juce::String (fromFile ? "an impulse response" : "a cabinet")
+                                                 + " restored after prepareToPlay is not there for the first block: the sound is "
+                                                 + juce::String (apart, 4) + " away from that session's own");
+        if (fromFile)
+        {
+            check (dynamic_cast<LeviathanProcessor&> (*late).cabUsesFile (0), "a session's impulse response is not taken when restored after prepareToPlay");
+            file.deleteFile();
+        }
+    }
+
+    // The same for a program chosen after prepareToPlay: Cascadian Haze, which blends two cabinets, against a
+    // plug-in that was on that program all along. The late one is prepared on the same program with two other
+    // cabinets, so the cabinets are all that the choice has to put right and the sound must be the same exactly.
+    {
+        std::unique_ptr<juce::AudioProcessor> early (createPluginFilter()), late (createPluginFilter());
+        early->setRateAndBufferSizeDetails (fs, block);
+        early->setCurrentProgram (4);
+        early->prepareToPlay (fs, block);
+        late->setRateAndBufferSizeDetails (fs, block);
+        late->setCurrentProgram (4);
+        setParam (*late, "cabA", 0.0f);
+        setParam (*late, "cabB", 1.0f);
+        late->prepareToPlay (fs, block);
+        late->setCurrentProgram (4);
+        const auto wanted = playThrough (*early, x, block), got = playThrough (*late, x, block);
+        float peak = 0.0f;
+        for (const float v : wanted)
+            peak = juce::jmax (peak, std::abs (v));
+        const float apart = gap (got, wanted, 0, x.size());
+        check (peak > 0.01f && juce::exactlyEqual (apart, 0.0f), "a program chosen after prepareToPlay does not play its cabinets from the first block: "
+                                                                 + juce::String (apart, 4) + " apart on a signal peaking at " + juce::String (peak, 3));
+    }
+}
+
+// The chorus and the delay come into the chain and leave it without a step. The chorus turns the dry signal down by
+// up to 3 dB, so cut in or out at once it is a jump in level on a held note; the delay's repeats were cut off dead.
+// Everything after the cabinet is linear, so a second plug-in with the pedal left off gives the dry sound to compare.
+void footswitchTests()
+{
+    const double fs = 48000.0;
+    const int block = 256;
+    const size_t part = (size_t) block * 100;   // 0.53 s on, as long off, as long on again
+    std::vector<float> x (3 * part);
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = stringTone (110.0, (int) i, fs);
+    const auto slice = [&x, part] (int index) { return std::vector<float> (x.begin() + (long) part * index, x.begin() + (long) part * (index + 1)); };
+    const auto apartOver = [] (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t to)
+    {
+        float worst = 0.0f;
+        for (size_t i = from; i < to; ++i)
+            worst = juce::jmax (worst, std::abs (a[i] - b[i]));
+        return worst;
+    };
+    const auto peakOver = [] (const std::vector<float>& a, size_t from, size_t to)
+    {
+        float worst = 0.0f;
+        for (size_t i = from; i < to; ++i)
+            worst = juce::jmax (worst, std::abs (a[i]));
+        return worst;
+    };
+
+    for (const char* pedal : { "chorus", "delay" })
+    {
+        const bool isChorus = juce::String (pedal) == "chorus";
+        const juce::String name (isChorus ? "the chorus" : "the delay");
+        const auto onId = juce::String (pedal) + "On";
+        auto with = freshAmp (false, 0.3f, fs, block), dry = freshAmp (false, 0.3f, fs, block);
+        for (auto* q : { with.get(), dry.get() })
+        {
+            setParam (*q, "chorusMix", 1.0f);
+            setParam (*q, "delayMix", 0.5f);
+            setParam (*q, "delayFb", 0.5f);
+            setParam (*q, "delayTime", 0.5f);
+        }
+
+        setParam (*with, onId.toRawUTF8(), 1.0f);
+        const auto on1 = playThrough (*with, slice (0), block), dry1 = playThrough (*dry, slice (0), block);
+        check (apartOver (on1, dry1, part / 2, part) > 0.05f * peakOver (dry1, part / 2, part), "test set-up: " + name + " is not heard");
+
+        // Footswitch up: still sounding in the block after, fading; half a second on, out of the chain to the sample.
+        setParam (*with, onId.toRawUTF8(), 0.0f);
+        const auto off = playThrough (*with, slice (1), block), dry2 = playThrough (*dry, slice (1), block);
+        const float atOnce = apartOver (off, dry2, 0, (size_t) block), later = apartOver (off, dry2, part - 20 * (size_t) block, part);
+        check (atOnce > 0.02f * peakOver (dry2, 0, (size_t) block), name + " is cut off dead when switched off: " + juce::String (atOnce, 4) + " of it left in the next block");
+        check (juce::exactlyEqual (later, 0.0f), name + " still colours the sound half a second after it was switched off (" + juce::String (later, 6) + ")");
+
+        // Footswitch down again: the first millisecond is still the dry sound, to within a few per cent.
+        setParam (*with, onId.toRawUTF8(), 1.0f);
+        const auto on2 = playThrough (*with, slice (2), block), dry3 = playThrough (*dry, slice (2), block);
+        const float start = apartOver (on2, dry3, 0, 48), level = peakOver (dry3, 0, 48);
+        check (level > 1.0e-3f && start < 0.03f * level, name + " comes in with a step: " + juce::String (start, 4) + " away from the dry sound in its first millisecond, on a signal of "
+                                                         + juce::String (level, 4));
+        check (apartOver (on2, dry3, part / 2, part) > 0.05f * peakOver (dry3, part / 2, part), name + " does not come back when switched on again");
+    }
+}
+
+// An overload shorter than the editor's look at the meters still lights its clip lamp. The level the meter shows
+// falls back block by block, so the processor keeps a note of each overload until the editor has taken it.
+void clipLatchTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    p.setCurrentProgram (0);
+    p.setRateAndBufferSizeDetails (48000.0, 512);
+    p.prepareToPlay (48000.0, 512);
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::MidiBuffer midi;
+    long n = 0;
+    const auto play = [&] (float level)
+    {
+        for (int i = 0; i < 512; ++i, ++n)
+        {
+            const float v = level * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) n / 48000.0);
+            buf.setSample (0, i, v);
+            buf.setSample (1, i, v);
+        }
+        p.processBlock (buf, midi);
+    };
+
+    setParam (p, "output", -24.0f);
+    play (0.05f);
+    proc.inputClipped = false;   // whatever the tests before this one left behind
+    proc.outputClipped = false;
+    for (int b = 0; b < 20; ++b) play (0.05f);
+    check (! proc.inputClipped.load() && ! proc.outputClipped.load(), "a clip latch is set with nothing near full scale");
+    play (1.01f);
+    play (0.05f);
+    play (0.05f);   // two quiet blocks: by now the editor's 30 Hz look would find the level under full scale again
+    check (proc.inputLevel.load() < 1.0f, "test set-up: the input level has not fallen back (" + juce::String (proc.inputLevel.load(), 3) + ")");
+    check (proc.inputClipped.load(), "an input overload one block long is forgotten two blocks later");
+    check (! proc.outputClipped.load(), "the output clip latch is set by an overload at the input alone");
+    check (proc.inputClipped.exchange (false), "the input clip latch cannot be taken");
+    play (0.05f);
+    check (! proc.inputClipped.load(), "the input clip latch sets itself again without an overload");
+
+    setParam (p, "output", 24.0f);
+    for (int b = 0; b < 6; ++b) play (0.3f);
+    const bool over = proc.meterOut.load() >= 1.0f;
+    setParam (p, "output", -24.0f);
+    for (int b = 0; b < 150; ++b) play (0.05f);
+    check (over && proc.meterOut.load() < 1.0f, "test set-up: the output was not driven over full scale and back");
+    check (proc.outputClipped.load(), "an output overload is forgotten once the level has fallen back");
+    proc.outputClipped = false;
+    proc.inputClipped = false;
+    setParam (p, "output", 0.0f);
 }
 
 // On standby the guitar passes straight through; the tuner still listens and its mute still holds.
@@ -2112,6 +2567,85 @@ void standbyTests (juce::AudioProcessor& p)
                        + juce::String (routing) + (standby ? ", standby)" : ")"));
                 proc.tunerOn = false;
             }
+
+    // A guitar that comes in on both inputs in opposite polarity: added up, the two are nothing. With the routing
+    // on Stereo each side has its own amp and plays, and on standby both pass through, so the tuner has a note to
+    // hear and has to hear it.
+    for (int standby = 0; standby < 2; ++standby)
+    {
+        setParam (p, "bypass", (float) standby);
+        setParam (p, "routing", 1.0f);
+        proc.tunerOn = true;
+        p.prepareToPlay (48000.0, 256);
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 75; ++b)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float v = stringTone (110.0, b * 256 + i, 48000.0);
+                buf.setSample (0, i, v);
+                buf.setSample (1, i, -v);
+            }
+            p.processBlock (buf, midi);
+        }
+        const auto r = proc.tuner.analyseNow();
+        check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 110.0f)) < 5.0f,
+               juce::String ("the tuner does not hear a guitar that is on both inputs in opposite polarity") + (standby ? " (standby)" : " (stereo routing)"));
+        proc.tunerOn = false;
+    }
+    setParam (p, "routing", 0.0f);
+
+    // On standby the meters still tell the truth: IN shows the guitar as the amp would get it, after INPUT, and OUT
+    // what leaves, which is nothing while the tuner mutes. The amp's own glow stays dark.
+    {
+        setParam (p, "bypass", 1.0f);
+        setParam (p, "input", 0.0f);
+        p.prepareToPlay (48000.0, 256);
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer midi;
+        int n = 0;
+        const auto play = [&] (int blocks, float level)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                for (int i = 0; i < 256; ++i, ++n)
+                {
+                    const float v = level * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) n / 48000.0);
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                p.processBlock (buf, midi);
+            }
+        };
+        const auto meters = [&proc] { return juce::String (proc.inputLevel.load(), 3) + " in and " + juce::String (proc.meterOut.load(), 3) + " out"; };
+
+        proc.inputLevel = 0.0f;   // the meters fall back slowly: without this they still show the test before
+        proc.meterOut = 0.0f;
+        play (20, 0.25f);
+        check (std::abs (proc.inputLevel.load() - 0.25f) < 0.005f && std::abs (proc.meterOut.load() - 0.25f) < 0.005f,
+               "on standby the meters read " + meters() + " for a guitar at 0.25 that passes through");
+        check (juce::exactlyEqual (proc.outputLevel.load(), 0.0f), "on standby the amp glows with the guitar");
+        setParam (p, "input", 6.0f);
+        play (20, 0.25f);
+        check (std::abs (proc.inputLevel.load() - 0.25f * lev::dbToGain (6.0f)) < 0.01f && std::abs (proc.meterOut.load() - 0.25f) < 0.005f,
+               "on standby with INPUT at +6 dB the meters read " + meters() + " for a guitar at 0.25");
+        setParam (p, "input", 0.0f);
+
+        proc.tunerOn = true;   // which mutes
+        play (200, 0.25f);     // a second: time for the OUT meter to fall back
+        check (std::abs (proc.inputLevel.load() - 0.25f) < 0.005f && proc.meterOut.load() < 0.02f,
+               "on standby with the tuner muting the meters read " + meters() + " for a guitar at 0.25");
+        proc.tunerOn = false;
+
+        proc.inputClipped = false;
+        proc.outputClipped = false;
+        play (1, 1.02f);
+        check (proc.inputClipped.load() && proc.outputClipped.load(), "on standby an overload does not reach the clip lamps");
+        play (3, 0.25f);
+        proc.inputClipped = false;
+        proc.outputClipped = false;
+    }
     setParam (p, "bypass", 0.0f);
     setParam (p, "routing", 0.0f);
 }
@@ -2366,8 +2900,11 @@ void audioChecks (juce::AudioProcessor& processor)
     tunerTests();
     transposeTests();
     userPresetTests (*p);
+    nonNumberTests (*p);
     cabinetTests (*p);
     cabinetLoadingTests();
+    footswitchTests();
+    clipLatchTests (*p);
     startupTests();
     standbyTests (*p);
     layoutTests (*p);
@@ -2615,9 +3152,127 @@ void cabGraphTests (LeviathanEditor& editor, juce::AudioProcessor& p)
         moved = juce::jmax (moved, std::abs (panel->cabGraphDb (0, i) - before[(size_t) i]));
     check (moved < 0.02f, "silence around an impulse response moves the cabinet graph by " + juce::String (moved, 2) + " dB");
 
+    // A file changed on disk and loaded again keeps its name: the graph has to follow what now plays. The same
+    // file with nothing but a single click in it is a flat line.
+    juce::AudioBuffer<float> click (1, 64);
+    click.clear();
+    click.setSample (0, 0, 0.5f);
+    writeTestIR (click, 48000.0).moveFileTo (file2);   // replaces the padded one
+    proc.setUserIR (0, file2);
+    proc.refreshNow();
+    editor.refreshNow();
+    float low = 1000.0f, high = -1000.0f;
+    for (int i = 0; i < AmpPanel::cabGraphPoints; ++i)
+    {
+        low = juce::jmin (low, panel->cabGraphDb (0, i));
+        high = juce::jmax (high, panel->cabGraphDb (0, i));
+    }
+    check (high - low < 0.02f, "the cabinet graph still shows a file's old contents after it was changed and loaded again: its curve spans "
+                               + juce::String (high - low, 2) + " dB where a single click is flat");
+
+    // A file made at another rate than the session's. The convolver brings it to the session's rate with a plain
+    // interpolator, which dulls the top and with that changes the level it then sets: a bright file, as this burst
+    // of noise is, comes out some 2 dB louder than an ideal change of rate would make it. The graph has to show what
+    // is heard, so it is held against the response of a convolver given the same file: 44.1 kHz in this 48 kHz session.
+    juce::AudioBuffer<float> burst (1, 2400);
+    {
+        juce::Random r (7);
+        for (int k = 0; k < burst.getNumSamples(); ++k)
+            burst.setSample (0, k, 0.5f * (r.nextFloat() * 2.0f - 1.0f) * std::exp (-(float) k / 260.0f));
+    }
+    const auto file3 = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-test-ir-441.wav");
+    writeTestIR (burst, 44100.0).moveFileTo (file3);
+    proc.setUserIR (0, file3);
+    proc.refreshNow();
+    editor.refreshNow();
+    {
+        juce::AudioBuffer<float> asWritten;   // what the file holds, after its trip through 24 bits or whatever it is
+        double fileRate = 0.0;
+        check (LeviathanProcessor::readImpulseResponse (file3, asWritten, fileRate) && std::abs (fileRate - 44100.0) < 0.5,
+               "test set-up: the 44.1 kHz impulse response cannot be read back");
+
+        using C = juce::dsp::Convolution;
+        C conv;
+        conv.loadImpulseResponse (std::move (asWritten), 44100.0, C::Stereo::no, C::Trim::yes, C::Normalise::yes);
+        conv.prepare ({ 48000.0, 4096, 2 });
+        juce::AudioBuffer<float> played (2, 4096);
+        played.clear();
+        played.setSample (0, 0, 1.0f);
+        played.setSample (1, 0, 1.0f);
+        juce::dsp::AudioBlock<float> block (played);
+        conv.process (juce::dsp::ProcessContextReplacing<float> (block));
+
+        float apart = 0.0f;
+        for (int i = 0; i < AmpPanel::cabGraphPoints; ++i)
+        {
+            const double w = juce::MathConstants<double>::twoPi * (double) AmpPanel::cabGraphHz (i) / 48000.0;
+            std::complex<double> sum = 0.0;
+            for (int k = 0; k < played.getNumSamples(); ++k)
+                sum += (double) played.getSample (0, k) * std::polar (1.0, -w * (double) k);
+            apart = juce::jmax (apart, std::abs (panel->cabGraphDb (0, i) - (float) (20.0 * std::log10 (std::abs (sum)) + 10.0)));
+        }
+        check (proc.cabUsesFile (0) && apart < 0.05f, "the graph of a 44.1 kHz file in a 48 kHz session is up to " + juce::String (apart, 2)
+                                                      + " dB away from what the convolver plays");
+    }
+
     proc.setUserIR (0, {});
     file.deleteFile();
     file2.deleteFile();
+    file3.deleteFile();
+    p.setCurrentProgram (0);
+    p.prepareToPlay (48000.0, 512);
+    editor.showView (0);
+    editor.refreshNow();
+}
+
+// A session or preset names its impulse response by where the file was. When the file is not there, or cannot be
+// read, the first cabinet plays in its place: the button has to say so, not go back to LOAD IR as if nothing had
+// been chosen.
+void missingIrTests (LeviathanEditor& editor, juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto* panel = panelOf (editor);
+    auto* button = dynamic_cast<juce::TextButton*> (panel->findChildWithID ("loadIRA"));
+    check (button != nullptr, "the impulse response button of cabinet A is missing");
+    if (button == nullptr)
+        return;
+    const auto shown = [&] { proc.refreshNow(); editor.refreshNow(); return button->getButtonText(); };
+
+    p.setCurrentProgram (0);
+    p.prepareToPlay (48000.0, 512);
+    editor.showView (2);
+    check (shown() == "LOAD IR" && ! proc.userIRFailed (0), "with no impulse response chosen the button reads \"" + button->getButtonText() + "\"");
+
+    const auto gone = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-test-ir-gone.wav");
+    gone.deleteFile();
+    proc.setUserIR (0, gone);
+    setParam (p, "cabA", (float) LeviathanProcessor::userCabIndex());
+    check (shown() == "MISSING", "the button of an impulse response that is not there reads \"" + button->getButtonText() + "\"");
+    check (proc.userIRFailed (0) && ! proc.cabUsesFile (0), "an impulse response that is not there is not reported");
+    check (button->getTitle().contains ("missing"), "a screen reader is not told that the impulse response is missing: \"" + button->getTitle() + "\"");
+    auto tip = panel->tipFor (*button);
+    check (tip.contains (gone.getFullPathName()) && tip.contains ("was not found") && tip.contains (lev::cabVoicings()[0].name),
+           "the tooltip of a missing impulse response does not say which file, or what plays instead: " + tip);
+
+    setParam (p, "cabA", 3.0f);   // with another cabinet chosen the file is not wanted, and nothing is amiss
+    check (shown() == "LOAD IR" && ! proc.userIRFailed (0), "a missing file that is not in use is reported: \"" + button->getButtonText() + "\"");
+    setParam (p, "cabA", (float) LeviathanProcessor::userCabIndex());
+
+    gone.replaceWithText ("this is no impulse response");
+    proc.setUserIR (0, gone);
+    check (shown() == "UNREADABLE" && proc.userIRFailed (0), "the button of a file that is no impulse response reads \"" + button->getButtonText() + "\"");
+    tip = panel->tipFor (*button);
+    check (tip.contains ("could not be read"), "the tooltip of an unreadable impulse response does not say so: " + tip);
+
+    const auto good = writeTestIR (lev::makeCabIR (2, 48000.0, lev::MicSetup()), 48000.0);
+    proc.setUserIR (0, good);
+    check (shown() == good.getFileNameWithoutExtension() && ! proc.userIRFailed (0) && proc.cabUsesFile (0),
+           "a file chosen in place of the missing one is not taken: the button reads \"" + button->getButtonText() + "\"");
+    check (button->getTitle() == "Impulse response A", "the button's name for a screen reader is \"" + button->getTitle() + "\"");
+
+    proc.setUserIR (0, {});
+    gone.deleteFile();
+    good.deleteFile();
     p.setCurrentProgram (0);
     p.prepareToPlay (48000.0, 512);
     editor.showView (0);
@@ -2684,6 +3339,12 @@ void tipTests (LeviathanEditor& editor, juce::AudioProcessor& p)
         auto* client = dynamic_cast<juce::TooltipClient*> (child);
         const auto own = client != nullptr ? client->getTooltip() : juce::String();
         check (own.isNotEmpty(), "control \"" + (id.isNotEmpty() ? id : child->getName()) + "\" has no tooltip of its own");
+
+        // What a screen reader calls it: a slider or a list box by its title alone, a button by its title or else
+        // its lettering. Footswitches and knobs have no lettering.
+        auto* button = dynamic_cast<juce::Button*> (child);
+        const auto called = child->getTitle().isNotEmpty() || button == nullptr ? child->getTitle() : button->getButtonText();
+        check (called.isNotEmpty(), "control \"" + (id.isNotEmpty() ? id : child->getName()) + "\" has no name for a screen reader");
         if (id.isEmpty())
             continue;   // the full-screen arrows: their tooltip is all there is to say
 
@@ -2712,6 +3373,20 @@ void tipTests (LeviathanEditor& editor, juce::AudioProcessor& p)
            "tooltip headings read \"" + headingOf ("channel1") + "\" and \"" + headingOf ("tempo") + "\"");
     check (headingOf ("presets") == "Preset: Default" && headingOf ("loadIRB") == "Impulse response B: none loaded",
            "tooltip headings read \"" + headingOf ("presets") + "\" and \"" + headingOf ("loadIRB") + "\"");
+
+    auto titleOf = [panel] (const char* id)
+    {
+        auto* c = panel->findChildWithID (id);
+        return c != nullptr ? c->getTitle() : juce::String ("missing");
+    };
+    check (titleOf ("chorusOn") == "Chorus" && titleOf ("delayOn") == "Delay" && titleOf ("compOn") == "Compressor" && titleOf ("eqOn") == "Equaliser"
+           && titleOf ("gateOn") == "Suppressor" && titleOf ("reverbOn") == "Reverb",
+           "footswitches are called \"" + titleOf ("chorusOn") + "\", \"" + titleOf ("delayOn") + "\", \"" + titleOf ("compOn") + "\", \""
+           + titleOf ("eqOn") + "\", \"" + titleOf ("gateOn") + "\" and \"" + titleOf ("reverbOn") + "\"");
+    check (titleOf ("gain") == "Preamp Gain" && titleOf ("cabA") == "Cabinet A" && titleOf ("channel1") == "Channel: Crunch"
+           && titleOf ("presets") == "Preset" && titleOf ("amplitude") == "Cabinet Level" && titleOf ("loadIRA") == "Impulse response A",
+           "controls are called \"" + titleOf ("gain") + "\", \"" + titleOf ("cabA") + "\", \"" + titleOf ("channel1") + "\", \""
+           + titleOf ("presets") + "\", \"" + titleOf ("amplitude") + "\" and \"" + titleOf ("loadIRA") + "\"");
 
     // The text of a list box is a component of its own, and the mouse lands on that.
     if (auto* box = panel->findChildWithID ("routing"))
@@ -2762,6 +3437,7 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
         aboutTests (*editor);
         tunerUiTests (*editor, *p);
         cabGraphTests (*editor, *p);
+        missingIrTests (*editor, *p);
         {
             const char* const files[] = { "about.png", "about-license.png", "about-credits.png" };
             for (int page = 0; page < 3; ++page)
@@ -2805,6 +3481,9 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
                 check (! proc.isCalibrating() && ! cal->getToggleState(), "CAL is still listening after three seconds");
                 check (heard > -40.0f && std::abs (input() - (-12.0f - heard)) < 0.06f,
                        "CAL heard " + juce::String (heard, 1) + " dBFS and set INPUT to " + juce::String (input(), 1) + " dB");
+                const auto setTo = proc.apvts.getParameter ("input")->getCurrentValueAsText();
+                check (std::abs (input()) > 1.0f && panelOf (*editor)->calibrationReport() == "INPUT SET TO " + setTo,
+                       "after CAL set INPUT to " + setTo + " the bar reads \"" + panelOf (*editor)->calibrationReport() + "\"");
                 save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cal-done.png");
 
                 setParam (*p, "input", 2.0f);
@@ -2848,11 +3527,52 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
                 p->prepareToPlay (48000.0, 512);
                 play();
                 save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cab-file.png");
+
+                // ...and with a file that a session names but that is not there.
+                proc.setUserIR (0, juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-ir-that-is-not-there.wav"));
+                p->prepareToPlay (48000.0, 512);
+                play();
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cab-missing.png");
                 proc.setUserIR (0, {});
                 file.deleteFile();
                 p->setCurrentProgram (0);
                 p->prepareToPlay (48000.0, 512);
             }
+        }
+
+        // A clip lamp lights for an overload that was over before the editor looked, and goes out again.
+        {
+            auto* panel = panelOf (*editor);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            const auto block = [&] (float level)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float v = level * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) i / 48000.0);
+                    buf.setSample (0, i, v);
+                    buf.setSample (1, i, v);
+                }
+                p->processBlock (buf, midi);
+            };
+            setParam (*p, "input", 0.0f);
+            for (int tick = 0; tick < 60; ++tick)
+            {
+                block (0.02f);
+                editor->refreshNow();
+            }
+            check (! panel->clipLampLit (0), "the input clip lamp is lit with nothing near full scale");
+            block (1.2f);
+            block (0.02f);
+            block (0.02f);
+            editor->refreshNow();
+            check (panel->clipLampLit (0), "the input clip lamp misses an overload one block long");
+            for (int tick = 0; tick < 60; ++tick)
+            {
+                block (0.02f);
+                editor->refreshNow();
+            }
+            check (! panel->clipLampLit (0), "the input clip lamp stays lit two seconds after the overload");
         }
 
         // Tempo controls: no metronome switch inside a host; the delay's TIME rests while it follows the tempo;

@@ -139,7 +139,11 @@ public:
     {
         for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
         for (auto& f : lp) f.reset();
+        mixSm = 0.0f;   // switched on again it fades in, as it does after prepare()
     }
+
+    // Asked for a mix of nothing, the effect fades out; once this is true it can be left out without a step.
+    bool faded() const { return mixSm < 1.0e-3f; }
 
     void process (float* left, float* right, int n, const Params& p)
     {
@@ -231,7 +235,11 @@ public:
         for (auto& f : lp) f.reset();
         for (auto& f : hp) f.reset();
         current = -1.0f;
+        mixSm = 0.0f;
     }
+
+    // Asked for a mix of nothing, the repeats fade out; once this is true the delay can be left out without a step.
+    bool faded() const { return mixSm < 1.0e-3f; }
 
     void process (float* left, float* right, int n, const Params& p)
     {
@@ -312,7 +320,11 @@ public:
         corrLen = juce::jmax (32, (int) (0.010f * fs));
         span = 0.028f * fs;
         minJump = 0.0035f * fs;
+        // The splice search looks at the waveform at about 48 kHz whatever the sample rate. Stepping through every
+        // sample, one search at 192 kHz compared sixteen times as many samples as at 48 kHz, all in a single call.
+        thin = juce::jmax (1, juce::roundToInt (fs / 48000.0f));
         scratch.assign ((size_t) span / 2 + 4, 0.0f);
+        searchCost = 0;
         w = 0; fadeLeft = 0;
         stale = true;
         setSemitones (semitones);
@@ -329,6 +341,9 @@ public:
             delay = juce::jlimit (floorDelay(), floorDelay() + span, delay);
         }
     }
+
+    // How many pairs of samples the last splice search compared: the work that one call of process() can hold.
+    int lastSearchCost() const { return searchCost; }
 
     float process (float x)
     {
@@ -364,7 +379,7 @@ private:
     // Shifting up, the tap being faded out keeps closing on the write head, so it needs the fade's length in hand.
     float floorDelay() const { return step < 0.0f ? (float) fadeLen * juce::jmin (1.0f, -step) + 4.0f : 0.002f * fs + 4.0f; }
 
-    float mismatch (int base, int lag, int stride) const
+    float mismatch (int base, int lag, int stride)
     {
         float e = 0.0f;
         for (int k = 0; k < corrLen; k += stride)
@@ -372,6 +387,7 @@ private:
             const float d = buf[(size_t) ((base - k) & mask)] - buf[(size_t) ((base - lag - k) & mask)];
             e += d * d;
         }
+        searchCost += (corrLen + stride - 1) / stride;
         return e;
     }
 
@@ -386,24 +402,29 @@ private:
         const int lo = dir > 0 ? juce::jmax ((int) minJump, (int) std::ceil ((float) fadeLen * -step) + 2) : (int) minJump;
         if (room <= lo + 4) return;
 
-        // Coarse search for the lags at which the waveform repeats, then keep the longest good one.
+        // Coarse search for the lags at which the waveform repeats, then keep the longest good one. At 48 kHz every
+        // second lag is tried on every fourth sample; at higher rates both steps widen by `thin`, so the search
+        // covers the same stretch of time with the same amount of work.
+        const int lagStep = 2 * thin, stride = 4 * thin;
+        searchCost = 0;
         float best = 1.0e30f;
-        const int count = juce::jmin ((int) scratch.size(), (room - lo) / 2 + 1);
+        const int count = juce::jmin ((int) scratch.size(), (room - lo) / lagStep + 1);
         for (int i = 0; i < count; ++i)
         {
-            const int lag = lo + 2 * i;
-            scratch[(size_t) i] = dir < 0 ? mismatch (base + lag, lag, 4) : mismatch (base, lag, 4);
+            const int lag = lo + lagStep * i;
+            scratch[(size_t) i] = dir < 0 ? mismatch (base + lag, lag, stride) : mismatch (base, lag, stride);
             best = juce::jmin (best, scratch[(size_t) i]);
         }
         int pick = lo;
         for (int i = count - 1; i >= 0; --i)
-            if (scratch[(size_t) i] <= best * 1.2f + 1.0e-9f) { pick = lo + 2 * i; break; }
+            if (scratch[(size_t) i] <= best * 1.2f + 1.0e-9f) { pick = lo + lagStep * i; break; }
 
+        // Then to the sample, among the lags the coarse search stepped over.
         float fine = 1.0e30f;
         int lag = pick;
-        for (int c = juce::jmax (lo, pick - 2); c <= juce::jmin (room, pick + 2); ++c)
+        for (int c = juce::jmax (lo, pick - lagStep); c <= juce::jmin (room, pick + lagStep); ++c)
         {
-            const float e = dir < 0 ? mismatch (base + c, c, 1) : mismatch (base, c, 1);
+            const float e = dir < 0 ? mismatch (base + c, c, thin) : mismatch (base, c, thin);
             if (e < fine) { fine = e; lag = c; }
         }
 
@@ -414,7 +435,7 @@ private:
 
     std::vector<float> buf, scratch;
     float fs = 48000.0f, step = 0.0f, delay = 100.0f, oldDelay = 100.0f, span = 1344.0f, minJump = 168.0f;
-    int semitones = 0, mask = 0, w = 0, fadeLen = 288, corrLen = 480, fadeLeft = 0;
+    int semitones = 0, mask = 0, w = 0, fadeLen = 288, corrLen = 480, fadeLeft = 0, thin = 1, searchCost = 0;
     bool stale = true;   // the sample rate changed: work the step and limits out again
 };
 
@@ -518,6 +539,9 @@ public:
         factor = juce::jmax (1, juce::roundToInt (sampleRate / 12000.0));
         rate = (float) sampleRate / (float) factor;
         for (auto& f : aa) { f.reset(); f.lowpass ((float) sampleRate, 1800.0f); }
+        follow = 1.0f - std::exp (-1.0f / (0.05f * (float) sampleRate));
+        heard = { 0.0f, 0.0f };
+        listening = 0;
         phase = 0;
         fifo.reset();
         detector.prepare (rate);
@@ -525,8 +549,10 @@ public:
         fresh = 0;
     }
 
-    // Audio thread. With a second input the two are averaged, so a guitar on either one is heard. Only prepare()
-    // can keep a block out (false); reading the tuner never does, because the FIFO has one writer and one reader.
+    // Audio thread. With a second input the tuner listens to the louder of the two, and changes over only once the
+    // other has been clearly louder (6 dB): a guitar on either one is heard, and so is one that comes in on both
+    // in opposite polarity, which an average of the two would cancel to nothing. Only prepare() can keep a block
+    // out (false); reading the tuner never does, because the FIFO has one writer and one reader.
     bool push (const float* x, int n) { return push (x, nullptr, n); }
     bool push (const float* left, const float* right, int n)
     {
@@ -535,7 +561,18 @@ public:
             return false;
         for (int i = 0; i < n; ++i)
         {
-            const float v = aa[1].process (aa[0].process (right != nullptr ? 0.5f * (left[i] + right[i]) : left[i]));
+            float x = left[i];
+            if (right != nullptr)
+            {
+                const float other = right[i];
+                heard[0] += follow * (x * x + 1.0e-20f - heard[0]);
+                heard[1] += follow * (other * other + 1.0e-20f - heard[1]);
+                if (heard[(size_t) (1 - listening)] > 4.0f * heard[(size_t) listening])
+                    listening = 1 - listening;
+                if (listening == 1)
+                    x = other;
+            }
+            const float v = aa[1].process (aa[0].process (x));
             if (++phase >= factor)
             {
                 phase = 0;
@@ -585,6 +622,9 @@ private:
     juce::CriticalSection readLock;   // poll against prepare: the history and the detector
     juce::SpinLock writeLock;         // push against prepare: the filters and the decimator
     std::array<Biquad, 2> aa;
+    std::array<float, 2> heard { 0.0f, 0.0f };   // how loud each input has been lately (mean square over 50 ms)
+    float follow = 0.0f;
+    int listening = 0;                           // the input the tuner is on
     int factor = 4, phase = 0, fresh = 0;
     float rate = 12000.0f;
     juce::AbstractFifo fifo { 8192 };
@@ -645,26 +685,28 @@ public:
         age = length;
     }
 
-    // Adds the click to every channel. Returns how many ticks started in this block.
+    // Adds the click to every channel. Returns how many ticks started in this block. The way to the next tick is
+    // counted in beats and not in samples, so a change of tempo moves the tick that is already on its way: from 40
+    // to 300 BPM just after a tick, the next one comes a fifth of a second later, not a second and a half.
     int process (float* const* io, int channels, int n, float bpm)
     {
-        const double beat = fs * 60.0 / (double) juce::jlimit (TapTempo::minBpm, TapTempo::maxBpm, bpm);
+        const double perSample = (double) juce::jlimit (TapTempo::minBpm, TapTempo::maxBpm, bpm) / (60.0 * fs);   // beats
         if (pendingBeats >= 0.0)
         {
-            untilNext = pendingBeats * beat;
+            untilNext = pendingBeats;
             pendingBeats = -1.0;
         }
 
         int started = 0;
         for (int i = 0; i < n; ++i)
         {
-            if (untilNext < 1.0e-6)   // the margin keeps rounding from pushing a beat that lands on a sample to the next one
+            if (untilNext < 1.0e-9)   // the margin keeps rounding from pushing a beat that lands on a sample to the next one
             {
-                untilNext += beat;
+                untilNext += 1.0;
                 age = 0;
                 ++started;
             }
-            untilNext -= 1.0;
+            untilNext -= perSample;
 
             if (age < length)
             {
@@ -679,7 +721,7 @@ public:
     }
 
 private:
-    double fs = 48000.0, untilNext = 0.0, pendingBeats = 0.0;
+    double fs = 48000.0, untilNext = 0.0, pendingBeats = 0.0;   // untilNext: beats to go to the next tick
     int length = 1920, age = 1920;
 };
 } // namespace lev

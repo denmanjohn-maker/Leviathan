@@ -16,10 +16,10 @@ The first full release: everything since 0.1.0. Sessions saved with 0.1.0 open w
 - **Tuner.** Chromatic, from the low B of a five-string bass upwards. It mutes the output while it is open, works on standby, and closes with Esc.
 - **Transpose** by up to an octave either way, to try a lower tuning without retuning.
 - **Tempo and tap tempo** for the delay where the host gives no tempo, and a metronome in the standalone app.
-- **Level meters and CAL.** Input and output meters, and a button that sets INPUT from three seconds of your hardest strumming.
+- **Level meters and CAL.** Input and output meters with clip lamps, which keep working on standby, and a button that sets INPUT from three seconds of your hardest strumming.
 - **Your own presets**, saved as `.levpreset` files and listed in the preset menu.
 - **Six more factory presets**: Cowboy Scoop, Gothenburg Lead, Fade to Clean, Frostbitten Arpeggio, Iron Gallop and Sabbath Sludge. That makes 26, plus Default.
-- **Tooltips** on every control, and controls that read in real units (ms, Hz, dB, %, inches) in the window and in the host's automation list.
+- **Tooltips** on every control, and controls that read in real units (ms, Hz, dB, %, inches) in the window and in the host's automation list. Every control also carries a name for screen readers.
 - **About box** with the version, the license and the credits.
 
 ### Changed
@@ -34,7 +34,9 @@ The first full release: everything since 0.1.0. Sessions saved with 0.1.0 open w
 ### Fixed
 
 - Choosing another cabinet or loading an impulse response while audio was running loaded it into the convolver the audio thread was using. Cabinets are now built aside and handed over.
-- The cabinet is in place for the first block after playback starts. Before, it arrived a moment later, so an offline bounce could begin without it.
+- The cabinet is in place for the first block after playback starts. Before, it arrived a moment later, so an offline bounce could begin without it. The same holds when the host restores a session, or chooses a program, after it has prepared playback.
+- **A missing impulse response is shown.** When the file a session or a preset names is not there, or cannot be read, its button reads MISSING or UNREADABLE and the tooltip gives the path. Before, the first cabinet played in its place without a word.
+- **Text that is no number is turned away.** "nan" typed for a control, or found in a saved session, was taken for a number and went on into the amp's filters: 0.1.0 then put out nothing usable until audio was restarted. Such text now leaves the control at its default.
 - **No thump when audio starts.** The amp's valve stages started a long way from where they rest, so starting audio put out a thump of up to about -6 dBFS with nothing played, and a long reverb carried it on for seconds. The amp, the overdrive, the phaser and the suppressor now start where silence leaves them, and a session begins in silence. The suppressor therefore starts closed when it is on: a note on the very first sample of a bounce gets its usual attack (0.7 ms as a gate, 2 ms as an expander), as a note after any silence does.
 - **The amp's filters are computed in double precision.** In single precision the low filters lost accuracy at oversampled rates. At the default 4x the amp's output carried an error 30 to 50 dB below the signal, the Lead channel hummed faintly at rest with the suppressor off, and in a 192 kHz session with 8x oversampling the output could run away with nothing played. Double precision agrees with extended precision to 159 dB or better at every rate tried, and costs no measurable processor time.
 

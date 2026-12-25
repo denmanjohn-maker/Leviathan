@@ -22,10 +22,19 @@ juce::ParameterID pid (const juce::String& id)
     return { id, v010.contains (id) ? 1 : 2 };   // 2: added in 1.0.0
 }
 
+// Text typed for a parameter, as a number. "nan" is a number to the parser, and no range limit takes it out again:
+// it would go on into the filters as it is, and from there into the sound. It gives the fallback instead.
+float numberFromText (const juce::String& text, float fallback)
+{
+    const float x = text.trim().getFloatValue();
+    return std::isnan (x) ? fallback : x;
+}
+
 void addKnob (Layout& l, const char* id, const char* name, float def)
 {
-    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
-                                                        juce::NormalisableRange<float> (0.0f, 11.0f, 0.01f), def));
+    l.add (std::make_unique<juce::AudioParameterFloat> (
+        pid (id), name, juce::NormalisableRange<float> (0.0f, 11.0f, 0.01f), def,
+        juce::AudioParameterFloatAttributes().withValueFromStringFunction ([def] (const juce::String& text) { return numberFromText (text, def); })));
 }
 
 // A 0..1 control shown in the unit it works in. Only the read-out changes: the stored value stays 0..1,
@@ -52,14 +61,17 @@ juce::String formatReal (float x, const juce::String& unit)
     return juce::String (x, 1) + (unit.isEmpty() ? juce::String() : " " + unit);
 }
 
-// Typed text back to the 0..1 value: "120", "120 Hz", "2.5 kHz", "1.2 s", "off".
-float unitFromText (const Scale& scale, const juce::String& text)
+// Typed text back to the 0..1 value: "120", "120 Hz", "2.5 kHz", "1.2 s", "off". Text that is no number ("nan")
+// gives the fallback.
+float unitFromText (const Scale& scale, const juce::String& text, float fallback)
 {
     const auto t = text.trim().toLowerCase();
     if (scale.offAt >= 0.0f && t.startsWith ("off"))
         return scale.offAt;
 
     float x = t.getFloatValue();
+    if (std::isnan (x))
+        return fallback;
     if (t.endsWith ("khz") || (juce::String (scale.unit) == "ms" && t.endsWith ("s") && ! t.endsWith ("ms")))
         x *= 1000.0f;
 
@@ -82,7 +94,7 @@ void addUnit (Layout& l, const char* id, const char* name, float def, Scale scal
                                        const bool off = scale.offAt >= 0.0f && std::abs (v - scale.offAt) < 0.0005f;
                                        return off ? juce::String ("Off") : formatReal (scale.toReal (v), scale.unit);
                                    })
-                               .withValueFromStringFunction ([scale] (const juce::String& text) { return unitFromText (scale, text); });
+                               .withValueFromStringFunction ([scale, def] (const juce::String& text) { return unitFromText (scale, text, def); });
     l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
                                                         juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), def, attributes));
 }
@@ -102,7 +114,7 @@ void addDbRange (Layout& l, const juce::String& id, const juce::String& name, fl
         pid (id), name, juce::NormalisableRange<float> (-range, range, 0.1f), 0.0f,
         juce::AudioParameterFloatAttributes()
             .withStringFromValueFunction ([] (float v, int) { return formatReal (v, "dB"); })
-            .withValueFromStringFunction ([] (const juce::String& text) { return text.trim().getFloatValue(); })));
+            .withValueFromStringFunction ([] (const juce::String& text) { return numberFromText (text, 0.0f); })));
 }
 
 void addDb (Layout& l, const char* id, const char* name)                        { addDbRange (l, id, name, 24.0f); }
@@ -659,6 +671,14 @@ juce::File LeviathanProcessor::getUserIR (int slot) const
     return cabSlots[(size_t) slot].userIR;
 }
 
+bool LeviathanProcessor::userIRFailed (int slot) const
+{
+    // Only once the cabinet has been built for the settings as they are now: a file chosen a moment ago and not yet
+    // loaded has not failed.
+    const auto& c = cabSlots[(size_t) slot];
+    return ! cabIsStale (slot) && c.builtCab.load() == userCabIndex() && ! c.fromFile.load() && getUserIR (slot) != juce::File();
+}
+
 bool LeviathanProcessor::cabIsStale (int slot) const
 {
     const auto& c = cabSlots[(size_t) slot];
@@ -714,6 +734,9 @@ void LeviathanProcessor::buildCab (int slot, juce::dsp::Convolution& conv)
 bool LeviathanProcessor::buildSpareCab (int slot)
 {
     const juce::ScopedLock lock (cabBuildLock);
+    if (! cabIsStale (slot))
+        return true;   // another thread built it while this one waited for the lock
+
     auto& c = cabSlots[(size_t) slot];
     int state = CabSlot::idle;
     if (! c.state.compare_exchange_strong (state, CabSlot::building))                     // free, or...
@@ -725,11 +748,16 @@ bool LeviathanProcessor::buildSpareCab (int slot)
     return true;
 }
 
-void LeviathanProcessor::refreshNow()
+void LeviathanProcessor::stageCabinets()
 {
     for (int slot = 0; slot < 2; ++slot)
         if (cabIsStale (slot))
             buildSpareCab (slot);
+}
+
+void LeviathanProcessor::refreshNow()
+{
+    stageCabinets();
 
     const int factor = (int) raw ("os");
     const int latency = factor == 0 ? 0 : juce::roundToInt (oversamplers[(size_t) factor - 1]->getLatencyInSamples());
@@ -810,6 +838,23 @@ double LeviathanProcessor::getTailLengthSeconds() const
 }
 
 //==============================================================================
+// The loudest sample the amp is given from the plug-in's inputs: of either one with the routing on Stereo, of their
+// average with it on Mono or Wide, which run one amp on the two together.
+static float peakAsAmpGetsIt (const juce::AudioBuffer<float>& buffer, bool two, bool averaged)
+{
+    const int n = buffer.getNumSamples();
+    if (! two)
+        return buffer.getMagnitude (0, 0, n);
+    if (! averaged)
+        return juce::jmax (buffer.getMagnitude (0, 0, n), buffer.getMagnitude (1, 0, n));
+
+    const float* left = buffer.getReadPointer (0), *right = buffer.getReadPointer (1);
+    float peak = 0.0f;
+    for (int i = 0; i < n; ++i)
+        peak = juce::jmax (peak, std::abs (0.5f * (left[i] + right[i])));
+    return peak;
+}
+
 void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
@@ -833,7 +878,13 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     if (bypassParam->get())
     {
-        // In standby the tuner still works, hears a guitar on either input, and still mutes the output.
+        // On standby the meters still tell the truth. IN shows the guitar as the amp would get it, after INPUT, so
+        // a calibration can be watched; OUT shows what leaves: the guitar as it came, or nothing while the tuner
+        // mutes. Only the amp's own glow stays dark.
+        const bool two = numIn == 2 && buffer.getNumChannels() > 1;
+        const float inPeak = lev::dbToGain (raw ("input")) * peakAsAmpGetsIt (buffer, two, (int) raw ("routing") != 1);
+
+        // The tuner still works, hears a guitar on either input, and still mutes the output.
         const bool tuning = tunerOn.load();
         if (tuning)
             tuner.push (buffer.getReadPointer (0), numIn == 2 ? buffer.getReadPointer (1) : nullptr, total);
@@ -842,9 +893,19 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
                 buffer.clear (ch, 0, total);
         else if (numIn == 1 && numOut == 2)
             buffer.copyFrom (1, 0, buffer, 0, 0, total);
+
+        float outPeak = 0.0f;
+        for (int ch = 0; ch < juce::jmin (numOut, buffer.getNumChannels()); ++ch)
+            outPeak = juce::jmax (outPeak, buffer.getMagnitude (ch, 0, total));
+
+        const float meterDecay = std::exp (-(float) total / (0.3f * (float) sampleRate));
+        inputLevel = juce::jmax (inPeak, inputLevel.load() * meterDecay);
+        meterOut = juce::jmax (outPeak, meterOut.load() * meterDecay);
+        if (inPeak >= 1.0f)
+            inputClipped = true;
+        if (outPeak >= 1.0f)
+            outputClipped = true;
         outputLevel = 0.0f;
-        inputLevel = 0.0f;
-        meterOut = 0.0f;
         addClick (buffer, numOut);
         return;
     }
@@ -906,15 +967,7 @@ void LeviathanProcessor::measureCalibration (const juce::AudioBuffer<float>& buf
     if (two)
         each = juce::jmax (each, buffer.getMagnitude (1, 0, n));
 
-    float asAmp = each;
-    if (two && (int) raw ("routing") != 1)   // Mono and Wide run the amp on the average of the two inputs
-    {
-        const float* left = buffer.getReadPointer (0), *right = buffer.getReadPointer (1);
-        asAmp = 0.0f;
-        for (int i = 0; i < n; ++i)
-            asAmp = juce::jmax (asAmp, std::abs (0.5f * (left[i] + right[i])));
-    }
-    calPeak = juce::jmax (calPeak.load(), asAmp);
+    calPeak = juce::jmax (calPeak.load(), peakAsAmpGetsIt (buffer, two, (int) raw ("routing") != 1));
     calInputPeak = juce::jmax (calInputPeak.load(), each);
 }
 
@@ -941,7 +994,8 @@ LeviathanProcessor::Calibration LeviathanProcessor::finishInputCalibration()
 
 void LeviathanProcessor::setTempo (float bpm)
 {
-    ownTempo = juce::jlimit (lev::TapTempo::minBpm, lev::TapTempo::maxBpm, bpm);
+    if (std::isfinite (bpm))   // "nan" in a session is a number to the parser, and the limits would let it through
+        ownTempo = juce::jlimit (lev::TapTempo::minBpm, lev::TapTempo::maxBpm, bpm);
 }
 
 void LeviathanProcessor::tapTempo (double nowMs)
@@ -977,6 +1031,8 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     }
     const float meterDecay = std::exp (-(float) n / (0.3f * (float) sampleRate));
     inputLevel = juce::jmax (inPeak, inputLevel.load() * meterDecay);
+    if (inPeak >= 1.0f)
+        inputClipped = true;
 
     const bool tuning = tunerOn.load();
     if (tuning)   // with the routing on Stereo the two inputs are still apart here: the tuner hears them both
@@ -1090,9 +1146,7 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     // Offline there is no clock to wait for: a cabinet whose settings have changed is rebuilt here, so a bounce
     // follows cabinet and microphone automation at the very block in which it is written.
     if (isNonRealtime())
-        for (int slot = 0; slot < 2; ++slot)
-            if (cabIsStale (slot))
-                buildSpareCab (slot);
+        stageCabinets();
 
     if (raw ("irBypass") < 0.5f)
     {
@@ -1143,37 +1197,34 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
             for (int i = 0; i < n; ++i)
                 io[ch][i] = phaserPost[(size_t) ch].process (io[ch][i], pp);
 
-    if (raw ("chorusOn") > 0.5f)
+    // The chorus and the delay are not cut off when their footswitch goes up: they are asked for a mix of nothing,
+    // fade out over their own smoothing (a fifth of a second at most) and only then come out of the chain. The
+    // chorus turns the dry signal down by up to 3 dB, so stopping it dead was a step in level on a held note.
+    if (const bool on = raw ("chorusOn") > 0.5f; on || chorusWasOn)
     {
         lev::Chorus::Params cp;
         cp.mode = (int) raw ("chorusMode");   cp.rateHz = lev::Chorus::rateFromUnit (raw ("chorusRate"));
-        cp.depth = raw ("chorusDepth");       cp.mix = raw ("chorusMix");
+        cp.depth = raw ("chorusDepth");       cp.mix = on ? raw ("chorusMix") : 0.0f;
         cp.tone = raw ("chorusTone");
         chorus.process (io[0], io[1], n, cp);
-        chorusWasOn = true;
-    }
-    else if (chorusWasOn)
-    {
-        chorus.reset();
-        chorusWasOn = false;
+        chorusWasOn = on || ! chorus.faded();
+        if (! chorusWasOn)
+            chorus.reset();
     }
 
-    if (raw ("delayOn") > 0.5f)
+    if (const bool on = raw ("delayOn") > 0.5f; on || delayWasOn)
     {
         lev::Delay::Params dp;
         const int sync = (int) raw ("delaySync");
         dp.mode = (int) raw ("delayMode");
         dp.timeMs = sync == 0 ? lev::Delay::timeFromUnit (raw ("delayTime"))
                               : 60000.0f / getTempo() * lev::Delay::syncBeats (sync);
-        dp.feedback = raw ("delayFb");        dp.mix = raw ("delayMix");
+        dp.feedback = raw ("delayFb");        dp.mix = on ? raw ("delayMix") : 0.0f;
         dp.tone = raw ("delayTone");
         delay.process (io[0], io[1], n, dp);
-        delayWasOn = true;
-    }
-    else if (delayWasOn)
-    {
-        delay.reset();
-        delayWasOn = false;
+        delayWasOn = on || ! delay.faded();
+        if (! delayWasOn)
+            delay.reset();
     }
 
     if (raw ("reverbOn") > 0.5f)
@@ -1211,6 +1262,8 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     }
     outputLevel = juce::jmax (peak, outputLevel.load() * 0.9f);
     meterOut = juce::jmax (peak, meterOut.load() * meterDecay);
+    if (peak >= 1.0f)
+        outputClipped = true;
 }
 
 // Low and high cut after the cabinet blend. Each is skipped altogether at its Off end; between settings the
@@ -1283,7 +1336,7 @@ void LeviathanProcessor::setCurrentProgram (int index)
         return;
 
     currentProgram = index;
-    currentUserPreset.clear();
+    setCurrentUserPreset ({});
     resetToneParameters();
 
     const auto& preset = presets()[(size_t) index];
@@ -1295,6 +1348,7 @@ void LeviathanProcessor::setCurrentProgram (int index)
     if (auto* level = apvts.getParameter ("amplitude"))
         level->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, level->getValue() + preset.trimDb / 24.0f));
     ++presetStamp;
+    stageCabinets();   // a host may choose a program and play, or bounce, straight away
 }
 
 float LeviathanProcessor::getProgramTrimDb (int index) const
@@ -1337,20 +1391,40 @@ juce::StringArray LeviathanProcessor::getUserPresetNames()
 // spelled exactly as there: a file copied in by hand may use characters this plug-in leaves out of the names it
 // makes, and must not be taken for another preset. Only a new name is turned into a file name; one with nothing
 // usable in it gives no file.
-static juce::File userPresetFile (const juce::String& name)
+static juce::File existingPresetFile (const juce::String& name)
 {
-    const auto dir = LeviathanProcessor::getUserPresetDir();
-    for (const auto& f : dir.findChildFiles (juce::File::findFiles, false, "*.levpreset"))
+    const auto files = LeviathanProcessor::getUserPresetDir().findChildFiles (juce::File::findFiles, false, "*.levpreset");
+    for (const auto& f : files)
         if (f.getFileNameWithoutExtension() == name)
             return f;
+    for (const auto& f : files)   // "riff" and "Riff" are one name to the file system of most Macs
+        if (f.getFileNameWithoutExtension().equalsIgnoreCase (name))
+            return f;
+    return {};
+}
 
-    const auto stem = juce::File::createLegalFileName (name.trim()).trimCharactersAtStart (". ").trimEnd();   // no hidden files
-    return stem.isEmpty() ? juce::File() : dir.getChildFile (stem + ".levpreset");
+// The file to save a preset of this name in. A name that is there already is that preset, to be replaced. A new
+// name is turned into a file name; where that takes characters out of it ("Riff #2" becomes "Riff 2") it may land
+// on a preset the player never named, which must not be written over: a number is added until the name is free.
+// A name with nothing usable in it gives no file.
+static juce::File presetFileToSave (const juce::String& name)
+{
+    const auto wanted = name.trim();
+    if (const auto existing = existingPresetFile (wanted); existing != juce::File())
+        return existing;
+
+    const auto stem = juce::File::createLegalFileName (wanted).trimCharactersAtStart (". ").trimEnd();   // no hidden files
+    if (stem.isEmpty())
+        return {};
+    auto free = stem;
+    for (int n = 2; existingPresetFile (free) != juce::File(); ++n)
+        free = stem + " " + juce::String (n);
+    return LeviathanProcessor::getUserPresetDir().getChildFile (free + ".levpreset");
 }
 
 bool LeviathanProcessor::saveUserPreset (const juce::String& name)
 {
-    const auto file = userPresetFile (name);
+    const auto file = presetFileToSave (name);
     if (file == juce::File() || ! file.getParentDirectory().createDirectory().wasOk())
         return false;
 
@@ -1369,14 +1443,14 @@ bool LeviathanProcessor::saveUserPreset (const juce::String& name)
 
     if (! xml.writeTo (file))
         return false;
-    currentUserPreset = file.getFileNameWithoutExtension();
+    setCurrentUserPreset (file.getFileNameWithoutExtension());
     ++presetStamp;
     return true;
 }
 
 bool LeviathanProcessor::loadUserPreset (const juce::String& name)
 {
-    const auto file = userPresetFile (name);
+    const auto file = existingPresetFile (name);
     const auto xml = file.existsAsFile() ? juce::parseXML (file) : nullptr;
     if (xml == nullptr || ! xml->hasTagName ("LeviathanPreset"))
         return false;
@@ -1385,29 +1459,49 @@ bool LeviathanProcessor::loadUserPreset (const juce::String& name)
     for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
     {
         const auto id = e->getStringAttribute ("id");
+        const double value = e->getDoubleAttribute ("value", std::numeric_limits<double>::quiet_NaN());
         if (auto* rp = apvts.getParameter (id))
-            if (! isGlobalParam (id))
-                rp->setValueNotifyingHost (rp->convertTo0to1 ((float) e->getDoubleAttribute ("value")));
+            if (! isGlobalParam (id) && std::isfinite (value))   // no number ("nan", or none at all): the default stays
+            {
+                const auto& range = rp->getNormalisableRange();
+                rp->setValueNotifyingHost (rp->convertTo0to1 ((float) juce::jlimit ((double) range.start, (double) range.end, value)));
+            }
     }
     for (int slot = 0; slot < 2; ++slot)
     {
         const auto path = xml->getStringAttribute (slot == 0 ? "irA" : "irB");
         setUserIR (slot, path.isNotEmpty() ? juce::File (path) : juce::File());
     }
-    currentUserPreset = file.getFileNameWithoutExtension();
+    setCurrentUserPreset (file.getFileNameWithoutExtension());
     ++presetStamp;
+    stageCabinets();
     return true;
 }
 
 bool LeviathanProcessor::deleteUserPreset (const juce::String& name)
 {
-    const auto file = userPresetFile (name);
+    const auto file = existingPresetFile (name);
     if (! file.existsAsFile() || ! file.deleteFile())
         return false;
-    if (currentUserPreset == file.getFileNameWithoutExtension())
-        currentUserPreset.clear();
+    {
+        const juce::ScopedLock lock (presetNameLock);
+        if (currentUserPreset == file.getFileNameWithoutExtension())
+            currentUserPreset.clear();
+    }
     ++presetStamp;
     return true;
+}
+
+juce::String LeviathanProcessor::getCurrentUserPreset() const
+{
+    const juce::ScopedLock lock (presetNameLock);
+    return currentUserPreset;
+}
+
+void LeviathanProcessor::setCurrentUserPreset (const juce::String& name)
+{
+    const juce::ScopedLock lock (presetNameLock);
+    currentUserPreset = name;
 }
 
 void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
@@ -1415,8 +1509,8 @@ void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
     auto state = apvts.copyState();
     state.setProperty ("irA", getUserIR (0).getFullPathName(), nullptr);
     state.setProperty ("irB", getUserIR (1).getFullPathName(), nullptr);
-    state.setProperty ("program", currentProgram, nullptr);
-    state.setProperty ("userPreset", currentUserPreset, nullptr);
+    state.setProperty ("program", currentProgram.load(), nullptr);
+    state.setProperty ("userPreset", getCurrentUserPreset(), nullptr);
     state.setProperty ("tempo", ownTempo.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
@@ -1436,14 +1530,19 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
         for (const auto& child : state)
             known.add (child.getProperty ("id").toString());
 
+        // So does a parameter whose value in the session is no number ("nan" in a damaged or hand-edited one): no
+        // range limit takes that out, and it would go on into the filters and the sound.
         apvts.replaceState (state);
         for (auto* param : getParameters())
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-                if (! known.contains (rp->getParameterID()))
+            {
+                const float value = rp->getValue();
+                if (! known.contains (rp->getParameterID()) || ! (value >= 0.0f && value <= 1.0f))
                     rp->setValueNotifyingHost (rp->getDefaultValue());
+            }
 
         currentProgram = juce::jlimit (0, getNumPrograms() - 1, (int) state.getProperty ("program", 0));
-        currentUserPreset = state.getProperty ("userPreset").toString();
+        setCurrentUserPreset (state.getProperty ("userPreset").toString());
         setTempo ((float) (double) state.getProperty ("tempo", 120.0));
         ++presetStamp;
         for (int slot = 0; slot < 2; ++slot)
@@ -1451,6 +1550,11 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
             const auto path = state.getProperty (slot == 0 ? "irA" : "irB").toString();
             setUserIR (slot, path.isNotEmpty() ? juce::File (path) : juce::File());
         }
+
+        // A host may restore a session after prepareToPlay and start playing before the timer has come round: the
+        // cabinets the session asks for are built here, on the thread restoring it, and are in place for the first
+        // block. Without this the first blocks played the cabinets from before the restore.
+        stageCabinets();
     }
 }
 

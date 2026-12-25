@@ -32,7 +32,7 @@ public:
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
 
     int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram; }
+    int getCurrentProgram() override { return currentProgram.load(); }
     void setCurrentProgram (int) override;
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
@@ -47,7 +47,7 @@ public:
     bool saveUserPreset (const juce::String& name);
     bool loadUserPreset (const juce::String& name);
     bool deleteUserPreset (const juce::String& name);
-    juce::String getCurrentUserPreset() const { return currentUserPreset; }   // empty while a factory preset is current
+    juce::String getCurrentUserPreset() const;                                 // empty while a factory preset is current
     int getPresetStamp() const { return presetStamp.load(); }                  // changes whenever the menu should refresh
 
     void getStateInformation (juce::MemoryBlock&) override;
@@ -59,6 +59,8 @@ public:
     static int userCabIndex() { return (int) lev::cabVoicings().size(); }
     lev::MicSetup micSetup (int slot) const;
     bool cabUsesFile (int slot) const { return cabSlots[(size_t) slot].fromFile.load(); }   // a loaded IR has its mic baked in
+    bool userIRFailed (int slot) const;   // set to the User IR, but its file is missing or unreadable: the first cabinet plays
+    int cabRevision (int slot) const  { return cabSlots[(size_t) slot].builtStamp.load(); } // moves on with every file set, the same one again included
 
     // Reads an impulse-response file the way the cabinet takes it: at most its first maxIrSeconds, one or two
     // channels (the cabinet plays the first). False for a file that cannot be read or holds nothing above -80 dB;
@@ -70,12 +72,19 @@ public:
     // For tests and other use without a running message loop.
     void refreshNow();
 
+    // Builds whichever cabinets the settings now ask for, on the calling thread, so that they are in place for the
+    // next block and not whenever the timer next comes round. Not for the audio thread of a live host.
+    void stageCabinets();
+
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> outputLevel { 0.0f };     // drives the glow in the UI
     std::atomic<float> gateReduction { 1.0f };   // suppressor gain, 1 = open, for its meter
     std::atomic<float> compReduction { 1.0f };   // compressor gain, for its meter
     std::atomic<float> inputLevel { 0.0f };      // peak after the input control, for the meters
     std::atomic<float> meterOut { 0.0f };        // peak at the output
+    // Set by any block that reaches full scale and left set until the editor takes them: the two levels above fall
+    // back block by block, so an overload shorter than the editor's 30 Hz look would otherwise go unseen.
+    std::atomic<bool> inputClipped { false }, outputClipped { false };
     std::atomic<juce::uint32> audioBlocks { 0 }; // counts processBlock calls, so the UI can tell when audio has stopped
 
     // Tuner: while on, the editor polls `tuner` for the pitch of the dry guitar.
@@ -153,8 +162,10 @@ private:
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::AudioParameterBool* bypassParam = nullptr;
-    int currentProgram = 0;
-    juce::String currentUserPreset;
+    void setCurrentUserPreset (const juce::String&);
+    std::atomic<int> currentProgram { 0 };
+    juce::CriticalSection presetNameLock;   // a host may save or restore its session on a thread of its own
+    juce::String currentUserPreset;         // guarded by presetNameLock
     std::atomic<int> presetStamp { 0 };
     std::atomic<float> hostTempo { 0.0f }, ownTempo { 120.0f };   // hostTempo 0: the host gives none
     std::atomic<bool> clickRestart { false }, calibrating { false };
