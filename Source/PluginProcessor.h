@@ -34,6 +34,7 @@ public:
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
     juce::String getProgramGenre (int) const;   // section heading for the preset menu; empty for none
+    float getProgramTrimDb (int) const;         // the level trim built into a factory preset
 
     // User presets: one XML file each in the preset folder. Global settings (input, output, oversampling,
     // transpose, standby) are neither stored in nor changed by a preset.
@@ -76,6 +77,15 @@ public:
     void tapTempo()                 { tapTempo (juce::Time::getMillisecondCounterHiRes()); }
     void tapTempo (double nowMs);                // message thread: call on each tap
     bool clickAvailable() const     { return wrapperType == wrapperType_Standalone; }   // a DAW has its own
+
+    // Input calibration: listens to the guitar as it reaches the amp, then sets INPUT so that the hardest strum
+    // peaks at -12 dBFS, the level the amp and the presets are voiced for.
+    static constexpr float calibrationTargetDb = -12.0f;
+    void beginInputCalibration();
+    void cancelInputCalibration()   { calibrating = false; }
+    bool finishInputCalibration();               // false: nothing was played, and INPUT stays as it was
+    bool isCalibrating() const      { return calibrating.load(); }
+    float calibrationPeakDb() const { return juce::Decibels::gainToDecibels (calPeak.load(), -200.0f); }   // the loudest it heard
     std::atomic<bool> clickOn { false };         // metronome: never saved, so it is off whenever the plug-in loads
     std::atomic<juce::uint32> beats { 0 };       // counts the metronome's ticks, for a lamp
 
@@ -94,7 +104,8 @@ private:
     juce::String currentUserPreset;
     std::atomic<int> presetStamp { 0 };
     std::atomic<float> hostTempo { 0.0f }, ownTempo { 120.0f };   // hostTempo 0: the host gives none
-    std::atomic<bool> clickRestart { false };
+    std::atomic<bool> clickRestart { false }, calibrating { false };
+    std::atomic<float> calPeak { 0.0f };          // the loudest input sample heard while calibrating
     bool clickWasOn = false;
     lev::TapTempo taps;
     lev::Metronome click;

@@ -62,6 +62,173 @@ Stats run (juce::AudioProcessor& p, bool silent, double fs = 48000.0, int block 
     return s;
 }
 
+//==============================================================================
+// A guitar played straight into the interface: palm-muted chugs, a held chord, then four lead notes, peaking at
+// -12 dBFS (where the input calibration puts a hard strum). Plucked strings, so the notes die away as real ones do.
+const std::vector<float>& riff()
+{
+    static const std::vector<float> di = []
+    {
+        const double fs = 48000.0;
+        std::vector<float> x ((size_t) (6.0 * fs), 0.0f);
+        juce::Random rnd (1349);
+        auto pluck = [&] (double from, double to, double hz, float loss, float brightness)
+        {
+            const int period = juce::roundToInt (fs / hz);
+            std::vector<float> line ((size_t) period);
+            float lp = 0.0f;
+            for (auto& v : line)
+            {
+                lp += brightness * (rnd.nextFloat() * 2.0f - 1.0f - lp);
+                v = lp;
+            }
+            const auto first = (size_t) (from * fs), last = juce::jmin (x.size(), (size_t) (to * fs));
+            int at = 0;
+            for (size_t i = first; i < last; ++i)
+            {
+                const int next = (at + 1) % period;
+                x[i] += line[(size_t) at] * juce::jmin (1.0f, (float) (last - i) / 240.0f);   // lifted off over 5 ms
+                line[(size_t) at] = loss * 0.5f * (line[(size_t) at] + line[(size_t) next]);
+                at = next;
+            }
+        };
+
+        for (int chug = 0; chug < 8; ++chug)   // low E power chord, palm muted
+            for (double hz : { 82.41, 123.47 })
+                pluck (0.25 * chug, 0.25 * chug + 0.25, hz, 0.93f, 0.5f);
+        for (double hz : { 110.0, 164.81, 220.0 })   // A power chord, left to ring
+            pluck (2.0, 4.0, hz, 0.997f, 0.6f);
+        const double lead[] = { 329.63, 392.0, 440.0, 493.88 };
+        for (int note = 0; note < 4; ++note)
+            pluck (4.0 + 0.5 * note, 4.5 + 0.5 * note, lead[note], 0.998f, 0.7f);
+
+        float peak = 0.0f;
+        for (float v : x)
+            peak = juce::jmax (peak, std::abs (v));
+        for (auto& v : x)
+            v *= 0.2512f / peak;
+        return x;
+    }();
+    return di;
+}
+
+// Programme loudness of a stereo signal at 48 kHz in LUFS (ITU-R BS.1770: K-weighted, 400 ms blocks, gated).
+float loudness (const std::vector<float>& left, const std::vector<float>& right)
+{
+    struct Stage { double b0, b1, b2, a1, a2; };
+    static const Stage stages[] = { { 1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585 },
+                                    { 1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621 } };
+    auto weighted = [] (const std::vector<float>& x)
+    {
+        std::vector<double> y (x.begin(), x.end());
+        for (const auto& st : stages)
+        {
+            double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+            for (auto& v : y)
+            {
+                const double in = v, out = st.b0 * in + st.b1 * x1 + st.b2 * x2 - st.a1 * y1 - st.a2 * y2;
+                x2 = x1;    x1 = in;    y2 = y1;    y1 = out;
+                v = out;
+            }
+        }
+        return y;
+    };
+    const auto l = weighted (left), r = weighted (right);
+    const size_t block = 19200, hop = 4800;
+    std::vector<double> power;
+    for (size_t start = 0; start + block <= l.size(); start += hop)
+    {
+        double sum = 0.0;
+        for (size_t i = start; i < start + block; ++i)
+            sum += l[i] * l[i] + r[i] * r[i];
+        power.push_back (sum / (double) block);
+    }
+    auto mean = [&power] (double above)
+    {
+        double sum = 0.0;
+        int n = 0;
+        for (double pw : power)
+            if (pw > above) { sum += pw; ++n; }
+        return n > 0 ? sum / n : 0.0;
+    };
+    const double absolute = std::pow (10.0, (-70.0 + 0.691) / 10.0);
+    const double relative = 0.1 * mean (absolute);   // 10 LU under what passed the first gate
+    return (float) (-0.691 + 10.0 * std::log10 (juce::jmax (1.0e-12, mean (juce::jmax (absolute, relative)))));
+}
+
+struct PresetLevel { float lufs = -100.0f, peakDb = -100.0f; bool finite = true; };
+
+// Plays the riff through a factory preset with the session-wide controls as they stand.
+PresetLevel presetLevel (juce::AudioProcessor& p, int program)
+{
+    const double fs = 48000.0;
+    const int block = 512;
+    p.setCurrentProgram (program);
+    p.setRateAndBufferSizeDetails (fs, block);
+    p.prepareToPlay (fs, block);
+    juce::Thread::sleep (150);   // the cabinets load on another thread
+
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    for (int b = 0; b < 24; ++b)   // a quarter of a second for the cabinets to settle in
+    {
+        buf.clear();
+        p.processBlock (buf, midi);
+    }
+
+    const auto& di = riff();
+    std::vector<float> left, right;
+    PresetLevel result;
+    float peak = 0.0f;
+    for (size_t pos = 0; pos + (size_t) block <= di.size(); pos += (size_t) block)
+    {
+        buf.copyFrom (0, 0, di.data() + pos, block);
+        buf.copyFrom (1, 0, di.data() + pos, block);
+        p.processBlock (buf, midi);
+        left.insert (left.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+        right.insert (right.end(), buf.getReadPointer (1), buf.getReadPointer (1) + block);
+        peak = juce::jmax (peak, buf.getMagnitude (0, block));
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < block; ++i)
+                result.finite = result.finite && std::isfinite (buf.getSample (ch, i));
+    }
+    result.lufs = loudness (left, right);
+    result.peakDb = juce::Decibels::gainToDecibels (peak, -200.0f);
+    return result;
+}
+
+// Every factory preset should come up about as loud as Default, and none should clip with a calibrated input.
+// With `table` set, prints each preset's level and the trim that would match it (for the preset list).
+void presetLevelTests (juce::AudioProcessor& p, bool table)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    const auto reference = presetLevel (p, 0);
+    std::cout << "preset levels (riff peaking at -12 dBFS in; Default is the reference at "
+              << juce::String (reference.lufs, 1) << " LUFS, peak " << juce::String (reference.peakDb, 1) << " dBFS)" << std::endl;
+    float lowest = 0.0f, highest = 0.0f, hottest = reference.peakDb;
+    for (int prog = 0; prog < p.getNumPrograms(); ++prog)
+    {
+        const auto level = prog == 0 ? reference : presetLevel (p, prog);
+        const float offset = level.lufs - reference.lufs;
+        const float trim = proc.getProgramTrimDb (prog);
+        const float suggested = prog == 0 ? 0.0f : 0.5f * std::round (2.0f * (trim - offset));
+        lowest = juce::jmin (lowest, offset);
+        highest = juce::jmax (highest, offset);
+        hottest = juce::jmax (hottest, level.peakDb);
+        if (table)
+            std::cout << "TRIM|" << p.getProgramName (prog) << "|" << juce::String (suggested, 1) << "|  loudness "
+                      << juce::String (level.lufs, 1) << " LUFS (" << (offset >= 0.0f ? "+" : "") << juce::String (offset, 1)
+                      << "), peak " << juce::String (level.peakDb, 1) << " dBFS, trim now " << juce::String (trim, 1) << std::endl;
+        check (level.finite, p.getProgramName (prog) + ": non-finite output");
+        check (table || std::abs (offset) <= 1.5f,
+               p.getProgramName (prog) + " is " + juce::String (offset, 1) + " dB away from the loudness of Default");
+        check (table || level.peakDb < 0.0f, p.getProgramName (prog) + " peaks at " + juce::String (level.peakDb, 1) + " dBFS");
+    }
+    std::cout << "preset levels: " << juce::String (lowest, 1) << " to +" << juce::String (highest, 1)
+              << " dB around Default; hottest peak " << juce::String (hottest, 1) << " dBFS" << std::endl;
+    p.setCurrentProgram (0);
+}
+
 void setParam (juce::AudioProcessor& p, const char* id, float real)
 {
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
@@ -933,6 +1100,136 @@ void oldSessionTests (juce::AudioProcessor& p)
     check (std::abs (dynamic_cast<LeviathanProcessor&> (p).apvts.getRawParameterValue ("gain")->load() - 7.0f) < 0.01f, "old session does not restore its own parameters");
 }
 
+// Read-outs: every control shows the unit it works in, and typing a value in that unit sets it.
+void unitTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto text = [&proc] (const char* id, float real)
+    {
+        auto* param = proc.apvts.getParameter (id);
+        return param->getText (param->convertTo0to1 (real), 64);
+    };
+    auto typed = [&proc] (const char* id, const char* entry)
+    {
+        auto* param = proc.apvts.getParameter (id);
+        return param->getText (param->getValueForText (entry), 64);
+    };
+
+    const std::vector<std::tuple<const char*, float, const char*>> shown {
+        { "gateDecay", 0.0f, "5.0 ms" },    { "gateDecay", 0.54f, "60.1 ms" },  { "gateDecay", 1.0f, "500 ms" },
+        { "delayTime", 0.0f, "20.0 ms" },   { "delayTime", 1.0f, "1.50 s" },
+        { "phaserRate", 0.0f, "0.05 Hz" },  { "phaserRate", 1.0f, "8.00 Hz" },  { "chorusRate", 1.0f, "8.00 Hz" },
+        { "compAttack", 0.0f, "0.5 ms" },   { "compAttack", 1.0f, "50.0 ms" },  { "reverbPre", 0.1f, "20.0 ms" },
+        { "gate", 0.0f, "Off" },            { "gate", 0.3f, "-65.0 dB" },       { "gate", 1.0f, "-30.0 dB" },
+        { "amplitude", 0.0f, "-12.0 dB" },  { "amplitude", 0.5f, "0.0 dB" },    { "amplitude", 1.0f, "+12.0 dB" },
+        { "odLevel", 0.25f, "0.0 dB" },     { "compLevel", 0.75f, "+6.0 dB" },  { "resA", 1.0f, "+8.0 dB" },
+        { "input", 3.0f, "+3.0 dB" },       { "output", -6.0f, "-6.0 dB" },     { "eq3", 0.0f, "0.0 dB" },
+        { "cabMix", 0.4f, "40 %" },         { "sag", 0.3f, "30 %" },            { "reverbDecay", 0.5f, "50 %" },
+        { "micDistA", 0.5f, "6.0 in" },     { "micPosB", 1.0f, "100 %" },
+        { "cabLoCut", 0.0f, "Off" },        { "cabLoCut", 1.0f, "400 Hz" },
+        { "cabHiCut", 1.0f, "Off" },        { "cabHiCut", 0.0f, "2.00 kHz" } };
+    for (const auto& [id, value, expected] : shown)
+        check (text (id, value) == expected, juce::String (id) + " at " + juce::String (value, 2) + " reads \"" + text (id, value)
+                                                 + "\", not \"" + expected + "\"");
+
+    const std::vector<std::tuple<const char*, const char*, const char*>> entries {
+        { "delayTime", "350 ms", "350 ms" },    { "delayTime", "1.2 s", "1.20 s" },     { "delayTime", "350", "350 ms" },
+        { "phaserRate", "2 Hz", "2.00 Hz" },    { "amplitude", "+3 dB", "+3.0 dB" },    { "amplitude", "-4.5", "-4.5 dB" },
+        { "gate", "off", "Off" },               { "gate", "-50", "-50.0 dB" },          { "input", "-4.5", "-4.5 dB" },
+        { "cabHiCut", "8 kHz", "8.00 kHz" },    { "cabLoCut", "120", "120 Hz" },        { "micDistA", "3 in", "3.0 in" },
+        { "cabMix", "25 %", "25 %" } };
+    for (const auto& [id, entry, expected] : entries)
+        check (typed (id, entry) == expected, juce::String (id) + ": typing \"" + entry + "\" gives \"" + typed (id, entry) + "\"");
+
+    // Every continuous control: no separate label (a host would show the unit twice), and what it shows can be typed back.
+    const juce::StringArray units { "%", "dB", "ms", "s", "Hz", "kHz", "in" };
+    for (auto* param : p.getParameters())
+        if (auto* fp = dynamic_cast<juce::AudioParameterFloat*> (param))
+        {
+            const auto id = fp->getParameterID();
+            const juce::AudioProcessorParameter& base = *fp;   // the text functions are public on the base class only
+            check (fp->getLabel().isEmpty(), id + " has a separate unit label");
+            const bool dial = fp->range.end > 10.5f && fp->range.end < 11.5f;   // the amp's own 0-11 dials carry no unit
+            for (float v : { 0.0f, 0.23f, 0.5f, 0.81f, 1.0f })
+            {
+                const auto shownText = base.getText (v, 64);
+                const auto again = base.getText (base.getValueForText (shownText), 64);
+                check (dial || shownText == "Off" || units.contains (shownText.fromLastOccurrenceOf (" ", false, false)),
+                       id + " shows \"" + shownText + "\" without a unit");
+                check (again == shownText, id + ": \"" + shownText + "\" typed back reads \"" + again + "\"");
+            }
+        }
+}
+
+// Input calibration: INPUT ends up where the loudest thing played peaks at -12 dBFS going into the amp.
+void calibrationTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    p.setCurrentProgram (0);
+    p.setRateAndBufferSizeDetails (48000.0, 256);
+    p.prepareToPlay (48000.0, 256);
+    juce::Thread::sleep (150);
+
+    juce::AudioBuffer<float> buf (2, 256);
+    juce::MidiBuffer midi;
+    long n = 0;
+    auto playTone = [&] (float left, float right, int blocks)
+    {
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < 256; ++i, ++n)
+            {
+                const float x = (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) n / 48000.0);
+                buf.setSample (0, i, left * x);
+                buf.setSample (1, i, right * x);
+            }
+            p.processBlock (buf, midi);
+        }
+    };
+    auto input = [&proc] { return proc.apvts.getRawParameterValue ("input")->load(); };
+    auto calibrate = [&] (float left, float right)
+    {
+        proc.beginInputCalibration();
+        playTone (left, right, 60);
+        return proc.finishInputCalibration();
+    };
+
+    setParam (p, "input", 0.0f);
+    check (calibrate (0.05f, 0.05f) && std::abs (input() - 14.0f) < 0.06f,
+           "calibration: a guitar peaking at -26 dBFS sets INPUT to " + juce::String (input(), 2) + " dB, not +14");
+    check (! proc.isCalibrating(), "calibration: still listening after it finished");
+    playTone (0.05f, 0.05f, 60);
+    check (std::abs (db (proc.inputLevel.load()) + 12.0f) < 0.3f,
+           "calibration: after it the input meter peaks at " + juce::String (db (proc.inputLevel.load()), 1) + " dBFS, not -12");
+
+    setParam (p, "input", -10.0f);   // where INPUT stood makes no difference
+    check (calibrate (0.05f, 0.05f) && std::abs (input() - 14.0f) < 0.06f, "calibration: the old INPUT setting leaks into the new one");
+    check (calibrate (0.5f, 0.5f) && std::abs (input() + 6.0f) < 0.06f, "calibration: a hot guitar is not turned down to -12 dBFS");
+    check (calibrate (0.05f, 0.0f) && std::abs (input() - 20.0f) < 0.06f,   // mono amp: the two inputs are averaged
+           "calibration: one-sided input sets INPUT to " + juce::String (input(), 2) + " dB, not +20");
+    setParam (p, "routing", 1.0f);   // stereo: an amp a side, so the louder side counts
+    check (calibrate (0.05f, 0.0f) && std::abs (input() - 14.0f) < 0.06f, "calibration: stereo routing does not go by the louder side");
+    setParam (p, "routing", 0.0f);
+    check (calibrate (0.0045f, 0.0045f) && std::abs (input() - 24.0f) < 0.01f, "calibration: a very quiet guitar does not stop at +24 dB");
+    check (calibrate (1.0f, 1.0f) && std::abs (input() + 12.0f) < 0.06f && proc.calibrationPeakDb() > -0.3f,
+           "calibration: a full-scale input is not reported as such");
+
+    setParam (p, "input", 3.0f);
+    check (! calibrate (0.0f, 0.0f) && std::abs (input() - 3.0f) < 0.01f, "calibration: silence changed INPUT");
+    check (! calibrate (0.002f, 0.002f) && std::abs (input() - 3.0f) < 0.01f, "calibration: hum at -54 dBFS was taken for playing");
+    check (! proc.finishInputCalibration() && std::abs (input() - 3.0f) < 0.01f, "calibration: finishing without starting did something");
+    proc.beginInputCalibration();
+    playTone (0.05f, 0.05f, 20);
+    proc.cancelInputCalibration();
+    check (! proc.finishInputCalibration() && std::abs (input() - 3.0f) < 0.01f, "calibration: calling it off still set INPUT");
+
+    setParam (p, "bypass", 1.0f);   // it hears the guitar on standby too
+    check (calibrate (0.1f, 0.1f) && std::abs (input() - 8.0f) < 0.06f, "calibration: does not work on standby");
+    check (calibrate (0.1f, 0.0f) && std::abs (input() - 14.0f) < 0.06f, "calibration: on standby the inputs are not averaged as the amp would");
+    setParam (p, "bypass", 0.0f);
+    setParam (p, "input", 0.0f);
+}
+
 // A host that reports a tempo, as a DAW does.
 struct FixedTempoHost final : juce::AudioPlayHead
 {
@@ -1220,16 +1517,7 @@ void audioChecks (juce::AudioProcessor& processor)
 {
     auto* p = &processor;
 
-    for (int prog = 0; prog < p->getNumPrograms(); ++prog)
-    {
-        p->setCurrentProgram (prog);
-        const auto s = run (*p, false);
-        std::cout << juce::String (p->getProgramName (prog)).paddedRight (' ', 18)
-                  << " peak " << juce::String (s.peak, 3) << "  rms " << juce::String (s.rms, 3) << std::endl;
-        check (s.finite, p->getProgramName (prog) + ": non-finite output");
-        check (s.rms > 0.01f, p->getProgramName (prog) + ": output too quiet");
-        check (s.peak < 4.0f, p->getProgramName (prog) + ": output too hot");
-    }
+    presetLevelTests (*p, false);
 
     p->setCurrentProgram (1);
     for (int os = 0; os < 4; ++os)
@@ -1315,6 +1603,8 @@ void audioChecks (juce::AudioProcessor& processor)
     cabinetTests (*p);
     oldSessionTests (*p);
     tempoTests (*p);
+    unitTests (*p);
+    calibrationTests (*p);
     suppressorTests();
     overdriveTests();
     phaserTests();
@@ -1369,6 +1659,58 @@ AmpPanel* panelOf (juce::AudioProcessorEditor& editor)
     return nullptr;
 }
 
+// Tooltips: every control says what it is, shows its present setting and explains itself.
+void tipTests (LeviathanEditor& editor, juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto* panel = panelOf (editor);
+    int controls = 0;
+    for (auto* child : panel->getChildren())
+    {
+        if (dynamic_cast<juce::Slider*> (child) == nullptr && dynamic_cast<juce::Button*> (child) == nullptr
+            && dynamic_cast<juce::ComboBox*> (child) == nullptr && dynamic_cast<juce::Label*> (child) == nullptr)
+            continue;
+        ++controls;
+        const auto id = child->getComponentID();
+        auto* client = dynamic_cast<juce::TooltipClient*> (child);
+        const auto own = client != nullptr ? client->getTooltip() : juce::String();
+        check (own.isNotEmpty(), "control \"" + (id.isNotEmpty() ? id : child->getName()) + "\" has no tooltip of its own");
+        if (id.isEmpty())
+            continue;   // the full-screen arrows: their tooltip is all there is to say
+
+        const auto tip = panel->tipFor (*child);
+        const auto heading = tip.upToFirstOccurrenceOf ("\n", false, false), text = tip.fromFirstOccurrenceOf ("\n", false, false);
+        check (tip.contains ("\n") && heading.length() > 2 && text.length() > 15 && text == own,
+               "control \"" + id + "\" has no proper tooltip: \"" + tip + "\"");
+        if (auto* param = proc.apvts.getParameter (id.startsWith ("channel") ? "channel" : id))
+            check (heading.endsWith (": " + param->getCurrentValueAsText()), "the tooltip of \"" + id + "\" does not show its setting: \"" + heading + "\"");
+    }
+    check (controls >= 100, "only " + juce::String (controls) + " controls were found on the panel");
+
+    auto headingOf = [panel] (const char* id)
+    {
+        auto* c = panel->findChildWithID (id);
+        return c != nullptr ? panel->tipFor (*c).upToFirstOccurrenceOf ("\n", false, false) : juce::String ("missing");
+    };
+    setParam (p, "delayTime", 0.65f);
+    check (headingOf ("delayTime") == "Delay Time: 331 ms", "tooltip heading reads \"" + headingOf ("delayTime") + "\"");
+    setParam (p, "delayTime", 0.0f);
+    check (headingOf ("delayTime") == "Delay Time: 20.0 ms", "a tooltip does not follow its control: \"" + headingOf ("delayTime") + "\"");
+    setParam (p, "delayTime", 0.65f);
+    check (headingOf ("punish") == "Overdrive: Off" && headingOf ("amplitude") == "Cabinet Level: 0.0 dB",
+           "tooltip headings read \"" + headingOf ("punish") + "\" and \"" + headingOf ("amplitude") + "\"");
+    check (headingOf ("channel1") == "Channel: Lead" && headingOf ("tempo").startsWith ("Tempo: ") && headingOf ("tempo").endsWith (" BPM"),
+           "tooltip headings read \"" + headingOf ("channel1") + "\" and \"" + headingOf ("tempo") + "\"");
+    check (headingOf ("presets") == "Preset: Default" && headingOf ("loadIRB") == "Impulse response B: none loaded",
+           "tooltip headings read \"" + headingOf ("presets") + "\" and \"" + headingOf ("loadIRB") + "\"");
+
+    // The text of a list box is a component of its own, and the mouse lands on that.
+    if (auto* box = panel->findChildWithID ("routing"))
+        check (box->getNumChildComponents() > 0 && panel->tipFor (*box->getChildComponent (0)) == panel->tipFor (*box),
+               "a list box's text does not bring up the list box's tooltip");
+    check (panel->tipFor (*panel).isEmpty() || panel->tipFor (*panel).contains ("level"), "the panel's own tooltip is not about a meter");
+}
+
 // Builds the editor, checks how it behaves and saves a picture of every page to `dir`.
 void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
 {
@@ -1406,6 +1748,61 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
             }
             editor->refreshNow();
         };
+
+        tipTests (*editor, *p);
+        {
+            // A tooltip as hovering brings it up: on the preamp knob (top half, so it opens below and to the right).
+            const auto without = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+            editor->showTip ("gain");
+            const auto with = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+            int changed = 0;
+            for (int y = 0; y < with.getHeight(); y += 2)
+                for (int x = 0; x < with.getWidth(); x += 2)
+                    changed += with.getPixelAt (x, y) != without.getPixelAt (x, y) ? 1 : 0;
+            check (changed > 2000 && changed < 20000, "showing a tooltip changed " + juce::String (changed) + " sampled pixels");
+            save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "tooltip.png");
+            editor->showTip ({});
+        }
+
+        // CAL: three seconds of listening (90 ticks of the editor's timer), then INPUT is set and the bar says so.
+        {
+            auto& proc = dynamic_cast<LeviathanProcessor&> (*p);
+            auto* cal = dynamic_cast<juce::Button*> (panelOf (*editor)->findChildWithID ("cal"));
+            auto input = [&proc] { return proc.apvts.getRawParameterValue ("input")->load(); };
+            check (cal != nullptr && cal->isVisible() && cal->onClick != nullptr, "the CAL button is missing");
+            if (cal != nullptr && cal->onClick != nullptr)
+            {
+                cal->onClick();   // as a click does
+                check (proc.isCalibrating() && cal->getToggleState(), "CAL does not start listening");
+                play();
+                const float heard = proc.calibrationPeakDb();
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cal.png");
+                for (int tick = 0; tick < 88; ++tick)
+                    editor->refreshNow();
+                check (proc.isCalibrating() && std::abs (input()) < 0.01f, "CAL stops listening before its three seconds are up");
+                editor->refreshNow();
+                check (! proc.isCalibrating() && ! cal->getToggleState(), "CAL is still listening after three seconds");
+                check (heard > -40.0f && std::abs (input() - (-12.0f - heard)) < 0.06f,
+                       "CAL heard " + juce::String (heard, 1) + " dBFS and set INPUT to " + juce::String (input(), 1) + " dB");
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cal-done.png");
+
+                setParam (*p, "input", 2.0f);
+                cal->onClick();
+                play();
+                cal->onClick();   // a second press calls it off
+                for (int tick = 0; tick < 120; ++tick)
+                    editor->refreshNow();
+                check (! proc.isCalibrating() && std::abs (input() - 2.0f) < 0.01f, "calling CAL off still changed INPUT");
+
+                cal->onClick();   // nothing is played
+                for (int tick = 0; tick < 95; ++tick)
+                    editor->refreshNow();
+                check (! proc.isCalibrating() && std::abs (input() - 2.0f) < 0.01f, "CAL changed INPUT with nothing played");
+                for (int tick = 0; tick < 120; ++tick)
+                    editor->refreshNow();
+                setParam (*p, "input", 0.0f);
+            }
+        }
 
         static const char* const files[] = { "front.png", "rear.png", "cab.png", "pedals.png", "pedals2.png" };
         for (int v = 0; v < AmpPanel::numViews; ++v)
@@ -1528,13 +1925,23 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
             editor->refreshNow();
         }
 
-        // Fill-the-screen toggle (the path a plug-in host gets): grows with the aspect kept, then restores.
+        // Fill-the-screen toggle (the path a plug-in host gets): takes the room its display has, with the aspect
+        // kept, then restores. On a display with no room to grow into (some build machines) it only has to fit.
         editor->showView (0);
-        editor->toggleFullScreen();
-        check (editor->isFilling() && editor->getWidth() > AmpPanel::designW
-                   && std::abs (editor->getWidth() * AmpPanel::designH - editor->getHeight() * AmpPanel::designW) <= AmpPanel::designW,
-               "fill screen grows and keeps the aspect");
-        std::cout << "fill screen size: " << editor->getWidth() << " x " << editor->getHeight() << std::endl;
+        {
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (editor->getScreenBounds());
+            const auto screen = display != nullptr ? display->userArea : juce::Rectangle<int> (0, 0, 1440, 900);
+            editor->toggleFullScreen();
+            const int w = editor->getWidth(), h = editor->getHeight();
+            std::cout << "fill screen size: " << w << " x " << h << " on a " << screen.getWidth() << " x " << screen.getHeight()
+                      << " display" << std::endl;
+            check (editor->isFilling() && std::abs (w * AmpPanel::designH - h * AmpPanel::designW) <= AmpPanel::designW,
+                   "fill screen loses the aspect");
+            check (w == 700 || (w <= screen.getWidth() && h <= screen.getHeight()), "fill screen is larger than the display");
+            check (w == 700 || w >= screen.getWidth() - 40 || h >= screen.getHeight() - 100, "fill screen leaves room unused");
+            check (w > AmpPanel::designW || screen.getWidth() < AmpPanel::designW + 40 || screen.getHeight() < AmpPanel::designH + 100,
+                   "fill screen does not grow on a display with room for it");
+        }
         editor->toggleFullScreen();
         check (! editor->isFilling() && editor->getWidth() == AmpPanel::designW && editor->getHeight() == AmpPanel::designH,
                "fill screen restores the previous size");
@@ -1553,12 +1960,47 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
         for (auto corner : { juce::Point<int> (4, 4), juce::Point<int> (4, full.getHeight() - 5),   // letterbox bars (the resize grip sits bottom right)
                              juce::Point<int> (8, full.getHeight() / 2) })                                          // beside the amp
             check (full.getPixelAt (corner.x, corner.y) == juce::Colours::black, "full screen backdrop is black");
-        for (int v = 1; v < AmpPanel::numViews; ++v)
+
+        // Page switching: a page's artwork is drawn once and kept, so coming back to it costs only the repaint,
+        // and it looks exactly as it did the first time.
         {
-            editor->showView (v);
-            const auto t1 = juce::Time::getMillisecondCounterHiRes();
-            editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
-            std::cout << "page switch at 3x: " << juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t1) << " ms" << std::endl;
+            std::array<juce::Image, (size_t) AmpPanel::numViews> firstLook;
+            std::array<double, (size_t) AmpPanel::numViews> firstMs {}, againMs {};
+            auto visit = [&] (int v, double& ms)
+            {
+                editor->showView (v);
+                const auto t1 = juce::Time::getMillisecondCounterHiRes();
+                auto image = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
+                ms = juce::Time::getMillisecondCounterHiRes() - t1;
+                return image;
+            };
+            auto same = [] (const juce::Image& a, const juce::Image& b)
+            {
+                if (a.getBounds() != b.getBounds())
+                    return false;
+                const juce::Image::BitmapData da (a, juce::Image::BitmapData::readOnly), db (b, juce::Image::BitmapData::readOnly);
+                for (int y = 0; y < a.getHeight(); ++y)
+                    if (std::memcmp (da.getLinePointer (y), db.getLinePointer (y), (size_t) (a.getWidth() * da.pixelStride)) != 0)
+                        return false;
+                return true;
+            };
+            auto* panel = panelOf (*editor);
+            const int drawnBefore = panel->getArtRenderCount();
+            for (int v = 1; v <= AmpPanel::numViews; ++v)   // the front page was drawn above; it comes last here
+                firstLook[(size_t) (v % AmpPanel::numViews)] = visit (v % AmpPanel::numViews, firstMs[(size_t) (v % AmpPanel::numViews)]);
+            const int drawnOnce = panel->getArtRenderCount();
+            check (drawnOnce - drawnBefore == AmpPanel::numViews - 1,
+                   "first visits drew page artwork " + juce::String (drawnOnce - drawnBefore) + " times");
+            for (int v = 1; v <= AmpPanel::numViews; ++v)
+            {
+                const auto i = (size_t) (v % AmpPanel::numViews);
+                check (same (visit ((int) i, againMs[i]), firstLook[i]), "page " + juce::String ((int) i) + " looks different on the second visit");
+            }
+            check (panel->getArtRenderCount() == drawnOnce, "coming back to a page drew its artwork again");
+            std::cout << "page switch at 3x, first visit / again (ms):";
+            for (size_t i = 1; i < firstMs.size(); ++i)
+                std::cout << "  " << juce::roundToInt (firstMs[i]) << " / " << juce::roundToInt (againMs[i]);
+            std::cout << std::endl;
         }
 
         // App icon (commit as Resources/icon.png).
@@ -1576,12 +2018,18 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
 //   no arguments   the audio checks
 //   folder         the audio checks, then the editor is built, checked and rendered to PNG files in that folder
 //   --ui folder    only the editor part
+//   --levels       prints how loud each factory preset is and the trim that would bring it level with Default
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI gui;
     std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
 
     juce::StringArray args (argv + 1, argc - 1);
+    if (args.contains ("--levels"))
+    {
+        presetLevelTests (*p, true);
+        return failures == 0 ? 0 : 1;
+    }
     const bool uiOnly = args.contains ("--ui");
     args.removeString ("--ui");
     if (! uiOnly)

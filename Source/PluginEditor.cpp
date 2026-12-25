@@ -16,7 +16,7 @@ const juce::Rectangle<int> cabWindow { 85, 76, 830, 150 };    // cabinet page: m
 const juce::Rectangle<int> cabPlate { 85, 238, 830, 146 };
 constexpr int cabGroupX[] = { 95, 621 }, cabGroupW = 284;     // the engraved boxes of cabinets A and B
 const juce::Rectangle<int> barArea { 40, 430, 920, 112 };
-constexpr float meterRight = 942.0f;   // the level meters run from the last button of the bar's second row to here
+constexpr float meterRight = 896.0f;   // the level meters run from the last button on their left to here; CAL follows
 constexpr int eqFaderW = 18, eqFaderY = 142, eqFaderH = 118;
 const juce::Rectangle<int> boardArea { 92, 84, 816, 312 };   // pedals page: window and strip together
 constexpr int pedalW = 196, pedalGap = 8, pedalY = 90, pedalH = 300;
@@ -40,11 +40,6 @@ std::complex<double> biquadAt (double b0, double b1, double b2, double a1, doubl
     return (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2);
 }
 
-void drawCached (juce::Graphics& g, const juce::Image& img, juce::Rectangle<int> r, int scale)
-{
-    g.drawImage (img, r.getX(), r.getY(), r.getWidth(), r.getHeight(),
-                 r.getX() * scale, r.getY() * scale, r.getWidth() * scale, r.getHeight() * scale);
-}
 
 // Chromatic tuner shown over the amp face.
 struct TunerDisplay final : juce::Component
@@ -418,6 +413,168 @@ void LeviathanLook::drawLinearSlider (juce::Graphics& g, int x, int y, int w, in
 }
 
 //==============================================================================
+//==============================================================================
+// What each control's tooltip says under its name and present setting. `heading` stands in for the name where
+// the control is not a parameter, or where the parameter's name would not be recognised from the panel.
+struct TipText { const char* id; const char* heading; const char* text; };
+
+const std::vector<TipText>& tipTexts()
+{
+    static const std::vector<TipText> t {
+        // Amp front
+        { "gain", "", "How hard the preamp is driven. Clean only breaks up near the top; Lead saturates early." },
+        { "bass", "", "Low end, a shelf around 120 Hz." },
+        { "mid", "", "Mid-range around 650 Hz. Down for a scooped sound, up to cut through." },
+        { "treble", "", "Top end, a shelf above 3 kHz." },
+        { "master", "", "Level into the power amp. Higher pushes the power tubes into compression and break-up." },
+        { "presence", "", "Brightness added in the power amp, above 3.4 kHz." },
+        { "depth", "", "Low thump added in the power amp, around 85 Hz." },
+        { "bypass", "Standby", "On standby the guitar passes through untouched. The tuner still works." },
+        { "channel0", "", "Clean: two gentle stages, full lows and an open top." },
+        { "channel1", "", "Crunch: three stages, for break-up and classic rhythm sounds." },
+        { "channel2", "", "Lead: all four stages cascaded, for high gain." },
+        // Rear
+        { "mod", "", "A modded preamp: looser lows, a darker top and an extra clipping stage on Crunch and Lead." },
+        { "tube", "", "6L6: round and slightly scooped. EL34: breaks up earlier, with a mid push. KT88: the most headroom, big lows, extended top." },
+        { "bias", "", "Power tube bias. Colder (lower) adds crossover grit; hotter (higher) is smoother and fuller." },
+        { "sag", "", "How far the power supply dips on hard hits. More feels spongier and more compressed." },
+        { "feedback", "", "Negative feedback around the power amp. More is tighter and cleaner, and gives PRESENCE and DEPTH more range." },
+        { "snarl", "", "Upper-mid bite around 1.6 kHz, pushed into the preamp stages." },
+        // Cabinets
+        { "cabA", "", "The speaker cabinet. User IR plays the impulse response loaded below." },
+        { "cabB", "", "The second cabinet, blended in with MIX. User IR plays the impulse response loaded below." },
+        { "micA", "", "Dynamic: the classic close mic. Ribbon: fuller lows, smooth top. Condenser: extended lows and highs." },
+        { "micB", "", "Dynamic: the classic close mic. Ribbon: fuller lows, smooth top. Condenser: extended lows and highs." },
+        { "micPosA", "", "Where the mic points: 0 % is the dust cap, the brightest spot; 100 % is the edge of the cone, darker and fuller." },
+        { "micPosB", "", "Where the mic points: 0 % is the dust cap, the brightest spot; 100 % is the edge of the cone, darker and fuller." },
+        { "micDistA", "", "How far the mic stands from the grille. Close has the most bass; further back is leaner and takes in some room." },
+        { "micDistB", "", "How far the mic stands from the grille. Close has the most bass; further back is leaner and takes in some room." },
+        { "resA", "", "The thump of the cabinet around 110 Hz, cut or boosted." },
+        { "resB", "", "The thump of the cabinet around 110 Hz, cut or boosted." },
+        { "loadIRA", "Impulse response A", "Loads a WAV, AIFF or FLAC impulse response into cabinet A. Its microphone is part of the recording, so the mic controls rest." },
+        { "loadIRB", "Impulse response B", "Loads a WAV, AIFF or FLAC impulse response into cabinet B. Its microphone is part of the recording, so the mic controls rest." },
+        { "cabMix", "", "Blend of the two cabinets: 0 % is all A, 100 % all B." },
+        { "cabLoCut", "", "Removes rumble below this frequency, after the cabinets, at 24 dB an octave. Off at its lowest." },
+        { "cabHiCut", "", "Removes fizz above this frequency, after the cabinets, at 24 dB an octave. Off at its highest." },
+        { "amplitude", "Cabinet Level", "Output level of the cabinet section. The factory presets use it to come up equally loud." },
+        { "cabPhaseB", "", "Flips the polarity of cabinet B. Try it when a blend of two cabinets sounds thin." },
+        { "irBypass", "", "Switches the cabinet section off, for a cabinet simulator of your own or a real cabinet." },
+        // Pedals in front of the amp
+        { "gate", "", "The level under which the guitar is turned down. Raise it until the noise between notes stops. Off at its lowest." },
+        { "gateDecay", "", "How quickly the suppressor closes once a note has fallen under the threshold." },
+        { "gateMode", "", "Gate shuts completely. Suppress turns the guitar down gradually, so quiet playing fades instead of being cut off." },
+        { "gateOn", "", "Noise suppressor on or off." },
+        { "compSustain", "", "How much is compressed. More evens out the picking and lets notes ring longer." },
+        { "compAttack", "", "How quickly the compressor clamps down. Slower lets the pick attack through." },
+        { "compLevel", "", "Output level of the compressor." },
+        { "compBlend", "", "Mix of compressed and uncompressed guitar. Lower keeps more of the natural dynamics." },
+        { "compOn", "", "Compressor on or off." },
+        { "odDrive", "", "How much the pedal clips. Keep it low to tighten the amp rather than add gain." },
+        { "odTone", "", "Brightness of the pedal." },
+        { "odLevel", "", "Output level of the pedal: how hard it hits the amp." },
+        { "odVoice", "", "Mid Hump: the classic mid boost that tightens the lows. Tight: cuts more low end. Chainsaw: Swedish death metal buzz. Rodent: harder, fuzzier clipping." },
+        { "boost", "", "Adds 10 dB at the pedal's output, to hit the amp harder." },
+        { "low", "", "Lets more low end through the pedal." },
+        { "punish", "Overdrive", "Overdrive pedal on or off." },
+        { "phaserRate", "", "Speed of the sweep." },
+        { "phaserDepth", "", "Width of the sweep." },
+        { "phaserFb", "", "Feeds the phaser back into itself, for a sharper, more vocal sweep." },
+        { "phaserMix", "", "How much of the swept signal is mixed in. The notches are deepest at 100 %." },
+        { "phaserStages", "", "4 Stage: two notches, the classic sound. 8 Stage: four notches, thicker." },
+        { "phaserPos", "", "Pre Amp: the sweep is distorted along with the guitar. Post Cab: a cleaner sweep over the finished sound." },
+        { "phaserOn", "", "Phaser on or off." },
+        // Pedals after the amp
+        { "eq0", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq1", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq2", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq3", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq4", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq5", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq6", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq7", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eq8", "", "Graphic equaliser band, after the power amp. Double-click to set it flat." },
+        { "eqLevel", "", "Output level of the equaliser, to make up for what the bands add or take away." },
+        { "eqOn", "", "Graphic equaliser on or off." },
+        { "chorusRate", "", "Speed of the modulation." },
+        { "chorusDepth", "", "How far the pitch of the chorus voices moves." },
+        { "chorusMix", "", "Balance of the chorus voices against the dry sound." },
+        { "chorusTone", "", "Brightness of the chorus voices." },
+        { "chorusMode", "", "Classic: one voice a side. Tri: three voices a side, thicker and steadier." },
+        { "chorusOn", "", "Chorus on or off." },
+        { "delayTime", "", "Time between repeats. It rests while SYNC follows the tempo." },
+        { "delayFb", "", "How much of each repeat feeds the next: how many repeats there are." },
+        { "delayMix", "", "Level of the repeats." },
+        { "delayTone", "", "Brightness of the repeats." },
+        { "delaySync", "", "Free uses the TIME knob. The note values follow the tempo: the host's, or the TEMPO box below." },
+        { "delayMode", "", "Digital: clean repeats. Tape: darker, saturating repeats with a slow wow. Ping Pong: repeats alternate left and right." },
+        { "delayOn", "", "Delay on or off." },
+        { "reverbMix", "", "Level of the reverb." },
+        { "reverbDecay", "", "Length of the tail. Room runs from 0.2 to 1.5 seconds, Plate 0.5 to 5, Hall 0.8 to 8, Cathedral 2 to 20." },
+        { "reverbPre", "", "A gap before the reverb starts, which keeps the attack of the notes clear." },
+        { "reverbTone", "", "Brightness of the tail." },
+        { "reverbType", "", "The space, from smallest to largest: Room, Plate, Hall, Cathedral." },
+        { "reverbOn", "", "Reverb on or off." },
+        // The bar
+        { "presets", "Preset", "Factory presets by genre, then your own. Saving, deleting and the preset folder are at the end of the list." },
+        { "view0", "AMP", "The front panel: channel, gain, tone and master." },
+        { "view1", "REAR", "The rear panel: power tubes, bias, sag, feedback and snarl." },
+        { "view2", "CAB", "Cabinets, microphones and impulse responses." },
+        { "view3", "FX 1", "The pedals in front of the amp: suppressor, compressor, overdrive, phaser." },
+        { "view4", "FX 2", "The pedals after the amp: equaliser, chorus, delay, reverb." },
+        { "input", "", "Level of the guitar going into the amp. Your hardest strum should just reach the amber lamps of the IN meter; CAL sets that for you." },
+        { "output", "", "Level leaving the plug-in. It does not change the tone." },
+        { "routing", "", "Mono: one amp, the same on both sides. Stereo: the left and right inputs each get an amp of their own. Wide: one amp, spread into stereo." },
+        { "os", "", "Oversampling of the amp and the overdrive. Higher removes more aliasing and uses more processor." },
+        { "punch", "", "Adds weight at 105 Hz and attack at 2.4 kHz, after the amp." },
+        { "poweramp", "", "Off leaves the preamp and tone controls only: MASTER, PRESENCE, DEPTH, the tubes, BIAS, SAG and FEEDBACK then do nothing." },
+        { "save", "Save preset", "Saves the current settings as a preset of your own." },
+        { "tuner", "Tuner", "Chromatic tuner. The output is muted while it is open, unless you switch that off in its corner." },
+        { "transpose", "", "Shifts the guitar by semitones, to try another tuning without retuning." },
+        { "tempo", "Tempo", "Sets the synced delay and the click. Drag it, roll the wheel over it, or double-click to type." },
+        { "tap", "Tap tempo", "Tap in time to set the tempo." },
+        { "click", "Click", "A metronome at this tempo, for playing along in the standalone app." },
+        { "cal", "Calibrate input", "Click, then strum as hard as you play for three seconds. INPUT is set so your peaks reach -12 dB, the level the amp and the presets are voiced for." } };
+    return t;
+}
+
+const char* const inMeterTip = "Input level\nThe guitar as it reaches the amp, after INPUT. The lamps turn amber at -12 dB, where "
+                               "your hardest strum should land; the last two show clipping.";
+const char* const outMeterTip = "Output level\nWhat leaves the plug-in, after OUTPUT. If the last two lamps light, the output "
+                                "clipped: turn OUTPUT down.";
+
+// A tooltip as laid out on screen: the first line stands out as its heading.
+juce::TextLayout tipLayout (const juce::String& tip)
+{
+    const auto heading = tip.upToFirstOccurrenceOf ("\n", false, false);
+    const auto body = tip.fromFirstOccurrenceOf ("\n", false, false);
+    juce::AttributedString text;
+    text.setJustification (juce::Justification::topLeft);
+    text.append (heading, juce::Font (juce::FontOptions (13.0f, juce::Font::bold)), juce::Colours::white);
+    if (body.isNotEmpty())
+        text.append ("\n" + body, juce::Font (juce::FontOptions (12.5f)), juce::Colour (0xffb4b7bd));
+    juce::TextLayout layout;
+    layout.createLayout (text, 290.0f);
+    return layout;
+}
+
+juce::Rectangle<int> LeviathanLook::getTooltipBounds (const juce::String& tip, juce::Point<int> at, juce::Rectangle<int> within)
+{
+    const auto layout = tipLayout (tip);
+    const int w = (int) std::ceil (layout.getWidth()) + 18, h = (int) std::ceil (layout.getHeight()) + 12;
+    return juce::Rectangle<int> (at.x > within.getCentreX() ? at.x - (w + 12) : at.x + 24,
+                                 at.y > within.getCentreY() ? at.y - (h + 6) : at.y + 6, w, h)
+        .constrainedWithin (within);
+}
+
+void LeviathanLook::drawTooltip (juce::Graphics& g, const juce::String& tip, int width, int height)
+{
+    g.fillAll (juce::Colour (0xff0c0c0d));
+    g.setColour (juce::Colour (0xff6a6c70));
+    g.drawRect (0, 0, width, height, 1);
+    tipLayout (tip).draw (g, juce::Rectangle<float> (9.0f, 6.0f, (float) width - 18.0f, (float) height - 12.0f));
+}
+
+//==============================================================================
 AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
 {
     setLookAndFeel (&look);
@@ -605,7 +762,6 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     // Second row: preset saving, tuner, transpose, tempo (the meters are painted beside them)
     saveButton.setComponentID ("save");
     saveButton.setButtonText ("SAVE");
-    saveButton.setTooltip ("Save the current settings as a preset");
     saveButton.setBounds (56, 502, 46, 24);
     saveButton.onClick = [this] { promptSavePreset(); };
     addAndMakeVisible (saveButton);
@@ -616,7 +772,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     tunerButton.onClick = [this] { showTuner (! proc.tunerOn.load()); };
     addAndMakeVisible (tunerButton);
 
-    addCombo ("transpose", always, 234, 501, 60).setTooltip ("Shift the guitar by semitones, to try another tuning without retuning");
+    addCombo ("transpose", always, 234, 501, 60);
 
     tempoBox.setComponentID ("tempo");
     tempoBox.setBounds (344, 502, 50, 24);
@@ -641,6 +797,14 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     addChildComponent (clickButton);
     clickButton.setVisible (proc.clickAvailable());
 
+    calButton.setComponentID ("cal");
+    calButton.setButtonText ("CAL");
+    calButton.setBounds (902, 502, 40, 24);
+    calButton.onClick = [this] { toggleCalibration(); };
+    addAndMakeVisible (calButton);
+
+    addTips();
+
     lastBlocks = proc.audioBlocks.load();   // nothing has played since the editor opened: the meters start at rest
     setView (front);
     startTimerHz (30);
@@ -650,7 +814,76 @@ AmpPanel::~AmpPanel()
 {
     stopTimer();
     proc.tunerOn = false;   // or the output would stay muted with no tuner on screen
+    proc.cancelInputCalibration();
     setLookAndFeel (nullptr);
+}
+
+// Every control with an entry in the table gets it as its tooltip (and as its help text for screen readers).
+void AmpPanel::addTips()
+{
+    const auto& table = tipTexts();
+    for (auto* child : getChildren())
+        for (int i = 0; i < (int) table.size(); ++i)
+            if (child->getComponentID() == table[(size_t) i].id)
+            {
+                tips[child] = i;
+                if (auto* client = dynamic_cast<juce::SettableTooltipClient*> (child))
+                    client->setTooltip (table[(size_t) i].text);
+                break;
+            }
+}
+
+juce::String AmpPanel::tipFor (const juce::Component& target) const
+{
+    if (&target == this)   // the meters are painted on the panel itself
+    {
+        const auto at = getMouseXYRelative().toFloat();
+        for (int m = 0; m < 2; ++m)
+            if (meterArea (m).expanded (34.0f, 3.0f).withTrimmedRight (34.0f).contains (at) && ! (m == 1 && (calTicks > 0 || calNoteTicks > 0)))
+                return m == 0 ? inMeterTip : outMeterTip;
+        return {};
+    }
+
+    for (auto* c = &target; c != nullptr && c != this; c = c->getParentComponent())   // a list box's text is a child of it
+        if (const auto found = tips.find (c); found != tips.end())
+        {
+            const auto& entry = tipTexts()[(size_t) found->second];
+            const juce::String id (entry.id);
+            juce::String heading (entry.heading);
+
+            if (auto* param = proc.apvts.getParameter (id.startsWith ("channel") ? "channel" : id))
+                heading = (heading.isNotEmpty() ? heading : param->getName (64)) + ": " + param->getCurrentValueAsText();
+            else if (id == "presets")
+                heading << ": " << presetBox.getText();
+            else if (id == "tempo")
+                heading << ": " << TempoBox::format (proc.getTempo()) << (proc.tempoFromHost() ? " BPM, from the host" : " BPM");
+            else if (id.startsWith ("loadIR"))
+            {
+                const auto file = proc.getUserIR (id.endsWith ("B") ? 1 : 0);
+                heading << ": " << (file.existsAsFile() ? file.getFileName() : juce::String ("none loaded"));
+            }
+            return heading + "\n" + entry.text;
+        }
+    return {};
+}
+
+// CAL: listens for three seconds, then sets INPUT from the loudest thing it heard. A second press calls it off.
+void AmpPanel::toggleCalibration()
+{
+    calNote.clear();
+    calNoteTicks = 0;
+    if (calTicks > 0)
+    {
+        proc.cancelInputCalibration();
+        calTicks = 0;
+    }
+    else
+    {
+        proc.beginInputCalibration();
+        calTicks = 90;
+    }
+    calButton.setToggleState (calTicks > 0, juce::dontSendNotification);
+    repaint();
 }
 
 juce::Slider& AmpPanel::addKnob (const char* id, const juce::String& label, View v, int x, int y, int size, bool below)
@@ -658,7 +891,7 @@ juce::Slider& AmpPanel::addKnob (const char* id, const juce::String& label, View
     auto* s = knobs.add (new juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox));
     s->setBounds (x, y, size, size);
     s->setRotaryParameters (juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
-    s->setPopupDisplayEnabled (true, true, this);
+    s->setPopupDisplayEnabled (true, false, this);   // the setting while dragging; a tooltip has it otherwise
     s->setComponentID (id);
     addChildComponent (s);
     if (isPlateView (v))
@@ -674,7 +907,7 @@ void AmpPanel::addFader (const juce::String& id, View v, int x, int y, int w, in
 {
     auto* s = knobs.add (new juce::Slider (juce::Slider::LinearVertical, juce::Slider::NoTextBox));
     s->setBounds (x, y, w, h);
-    s->setPopupDisplayEnabled (true, true, this);
+    s->setPopupDisplayEnabled (true, false, this);   // the setting while dragging; a tooltip has it otherwise
     s->setComponentID (id);
     addChildComponent (s);
     knobAtt.add (new APVTS::SliderAttachment (proc.apvts, id, *s));
@@ -863,6 +1096,21 @@ void AmpPanel::timerCallback()
     meterOut = juce::jmax (out, meterOut * 0.93f);
     clipIn = in >= 1.0f ? 45 : juce::jmax (0, clipIn - 1);
     clipOut = out >= 1.0f ? 45 : juce::jmax (0, clipOut - 1);
+
+    // Calibration: three seconds of listening, then the outcome stays up for a moment where the output meter is.
+    if (calTicks > 0 && --calTicks == 0)
+    {
+        if (proc.finishInputCalibration())
+            calNote = proc.calibrationPeakDb() > -0.3f   // it arrives clipped: no setting here can mend that
+                          ? juce::String ("CLIPPING ON THE WAY IN: TURN YOUR INTERFACE DOWN, THEN CAL AGAIN")
+                          : "INPUT SET TO " + proc.apvts.getParameter ("input")->getCurrentValueAsText();
+        else
+            calNote = audioRunning ? "NO SIGNAL: INPUT LEFT AS IT WAS" : "NO AUDIO IS RUNNING: INPUT LEFT AS IT WAS";
+        calNoteTicks = 105;
+        calButton.setToggleState (false, juce::dontSendNotification);
+    }
+    else if (calNoteTicks > 0)
+        --calNoteTicks;
 
     // Tempo: the host's when it has one (then the box only shows it), otherwise the player's own.
     const bool hostTempo = proc.tempoFromHost();
@@ -1268,7 +1516,8 @@ void AmpPanel::setArtScale (float pixelsPerUnit)
     {
         artScale = wanted;
         base = {};
-        viewArt = {};
+        for (auto& page : pageArt)
+            page = {};
         repaint();
     }
 }
@@ -1367,12 +1616,23 @@ void AmpPanel::renderBase()
 }
 
 // The logo and plates of the page being shown; only one page is kept in memory.
+// The part of the panel a page's cached artwork covers.
+juce::Rectangle<int> AmpPanel::artBounds (View v)
+{
+    return v == front ? faceArea
+         : v == back  ? faceArea.withTop (rearPlate.getY() - 6)
+         : v == cab   ? faceArea.withTop (cabPlate.getY() - 6)
+                      : boardArea;
+}
+
 void AmpPanel::renderViewArt()
 {
-    viewArt = juce::Image (juce::Image::ARGB, designW * artScale, designH * artScale, true);
-    viewArtFor = view;
-    juce::Graphics g (viewArt);
-    g.addTransform (juce::AffineTransform::scale ((float) artScale));
+    const auto bounds = artBounds (view);
+    auto& image = pageArt[(size_t) view];
+    ++artRenders;
+    image = juce::Image (juce::Image::ARGB, bounds.getWidth() * artScale, bounds.getHeight() * artScale, true);
+    juce::Graphics g (image);
+    g.addTransform (juce::AffineTransform::translation ((float) -bounds.getX(), (float) -bounds.getY()).scaled ((float) artScale));
 
     if (view == front)
     {
@@ -1498,8 +1758,10 @@ void AmpPanel::paint (juce::Graphics& g)
 {
     if (base.isNull())
         renderBase();
-    if (viewArt.isNull() || viewArtFor != view)
+    const auto& viewArt = pageArt[(size_t) view];
+    if (viewArt.isNull())
         renderViewArt();
+    const auto artArea = artBounds (view).toFloat();
 
     const bool live = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f;
     const float fury = live ? glow : 0.0f;
@@ -1509,14 +1771,14 @@ void AmpPanel::paint (juce::Graphics& g)
 
     if (view == pedals || view == pedals2)
     {
-        drawCached (g, viewArt, boardArea, artScale);
+        g.drawImage (viewArt, artArea);
         drawPedalLights (g);
         g.setColour (juce::Colour (0xff55575b));
         g.drawRect (boardArea, 2);
     }
     else if (view == front)
     {
-        drawCached (g, viewArt, faceArea, artScale);   // logo and control plate
+        g.drawImage (viewArt, artArea);
 
         // Jewel lamp
         const juce::Rectangle<float> lamp (153.0f, 315.0f, 22.0f, 22.0f);
@@ -1537,7 +1799,7 @@ void AmpPanel::paint (juce::Graphics& g)
     else if (view == cab)
     {
         drawCabWindow (g);
-        drawCached (g, viewArt, faceArea.withTop (cabPlate.getY() - 6), artScale);
+        g.drawImage (viewArt, artArea);
     }
     else
     {
@@ -1567,7 +1829,7 @@ void AmpPanel::paint (juce::Graphics& g)
         g.setColour (juce::Colour (0xff55575b));
         g.drawRect (windowArea, 1);
 
-        drawCached (g, viewArt, faceArea.withTop (rearPlate.getY() - 6), artScale);
+        g.drawImage (viewArt, artArea);
     }
 
     // Bottom bar
@@ -1679,6 +1941,13 @@ void AmpPanel::drawMeters (juce::Graphics& g) const
     for (int m = 0; m < 2; ++m)
     {
         const auto area = meterArea (m);
+        if (m == 1 && (calTicks > 0 || calNoteTicks > 0))   // calibrating: the input meter stays, with this under it
+        {
+            const auto text = calTicks > 0 ? "STRUM AS HARD AS YOU PLAY   " + juce::String (1 + (calTicks - 1) / 30) : calNote;
+            g.setColour (calTicks > 0 ? ember : panelText);
+            g.drawFittedText (text, area.expanded (0.0f, 4.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
+            continue;
+        }
         g.setColour (panelText);
         g.drawText (m == 0 ? "IN" : "OUT", juce::Rectangle<float> (area.getX() - 32.0f, area.getY() - 2.0f, 28.0f, area.getHeight() + 4.0f),
                     juce::Justification::centredRight);
@@ -1699,8 +1968,27 @@ void AmpPanel::drawMeters (juce::Graphics& g) const
 }
 
 //==============================================================================
+// A control's own tooltip says what it does; the panel adds its name and present setting above that. Going through
+// the base class first keeps its rules: nothing while a mouse button is held or a dialog is in the way.
+juce::String LeviathanEditor::Tips::getTipFor (juce::Component& c)
+{
+    const auto plain = juce::TooltipWindow::getTipFor (c);
+    const auto full = plain.isNotEmpty() ? panel.tipFor (c) : juce::String();
+    return full.isNotEmpty() ? full : plain;
+}
+
+void LeviathanEditor::showTip (const juce::String& controlId)
+{
+    auto* control = controlId.isNotEmpty() ? panel.findChildWithID (controlId) : nullptr;
+    if (control != nullptr)
+        tips.displayTip (control->localPointToGlobal (control->getLocalBounds().getCentre()), panel.tipFor (*control));
+    else
+        tips.hideTip();
+}
+
 LeviathanEditor::LeviathanEditor (LeviathanProcessor& p) : AudioProcessorEditor (p), panel (p)
 {
+    tips.setLookAndFeel (&tipLook);
     addAndMakeVisible (panel);
     panel.onFullScreen = [this] { toggleFullScreen(); };
     setWantsKeyboardFocus (true);
@@ -1711,6 +1999,7 @@ LeviathanEditor::LeviathanEditor (LeviathanProcessor& p) : AudioProcessorEditor 
 
 LeviathanEditor::~LeviathanEditor()
 {
+    tips.setLookAndFeel (nullptr);
     if (kiosk)
         juce::Desktop::getInstance().setKioskModeComponent (nullptr);
 }

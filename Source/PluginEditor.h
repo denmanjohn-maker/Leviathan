@@ -3,6 +3,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <complex>
+#include <map>
 #include "PluginProcessor.h"
 #include "Artwork.h"
 
@@ -17,6 +18,8 @@ public:
     void drawButtonText (juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
     void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
                            juce::Slider::SliderStyle, juce::Slider&) override;
+    juce::Rectangle<int> getTooltipBounds (const juce::String& tip, juce::Point<int> at, juce::Rectangle<int> within) override;
+    void drawTooltip (juce::Graphics&, const juce::String& tip, int width, int height) override;
 
     float glow = 0.4f;   // brightness of the knob pentagrams, 0..1
 };
@@ -43,6 +46,7 @@ private:
 //==============================================================================
 // The amp itself, drawn at a fixed 1000 x 560 design size and scaled by the editor.
 class AmpPanel final : public juce::Component,
+                       public juce::TooltipClient,
                        private juce::Timer
 {
 public:
@@ -54,7 +58,12 @@ public:
     static constexpr int numViews = 5;
     void showTuner (bool);
     void refreshNow() { timerCallback(); }   // what the 30 Hz timer does; for headless rendering
+    // What a tooltip says about a control: its name and present setting, then a line on what it does.
+    // Asked about the panel itself, it answers for the level meter under the mouse.
+    juce::String tipFor (const juce::Component&) const;
+    juce::String getTooltip() override { return tipFor (*this); }
     void setArtScale (float pixelsPerDesignUnit);
+    int getArtRenderCount() const { return artRenders; }   // how many times a page's artwork has been drawn
     void setFullScreenShown (bool);
     std::function<void()> onFullScreen;
 
@@ -90,6 +99,8 @@ private:
     void presetChosen();
     void promptSavePreset();
     void drawMeters (juce::Graphics&) const;
+    void addTips();
+    void toggleCalibration();
     juce::Rectangle<float> meterArea (int which) const;   // 0 input, 1 output
     void drawReductionMeter (juce::Graphics&, int pedal, float gain) const;
     void setView (View);
@@ -108,9 +119,10 @@ private:
     LeviathanLook look;
     View view = front;
     float glow = 0.0f;
-    juce::Image base, viewArt;   // rendered on demand at artScale
-    View viewArtFor = front;
-    int artScale = 2;
+    juce::Image base;                              // backdrop and cabinet, rendered on demand at artScale
+    std::array<juce::Image, numViews> pageArt;     // each page's plates and pedals, kept once drawn so pages switch at once
+    static juce::Rectangle<int> artBounds (View);
+    int artScale = 2, artRenders = 0;
     bool blackBackdrop = false;   // full screen
     std::unique_ptr<juce::Button> fullScreenButton;
     art::Lettering barTitle;
@@ -128,7 +140,10 @@ private:
     int presetStamp = -1;
     std::array<juce::TextButton, numViews> viewButtons;
     std::array<juce::TextButton, 3> channelButtons;
-    juce::TextButton saveButton, tunerButton, tapButton, clickButton;
+    juce::TextButton saveButton, tunerButton, tapButton, clickButton, calButton;
+    int calTicks = 0, calNoteTicks = 0;      // timer ticks left of listening / of showing how it went
+    juce::String calNote;
+    std::map<const juce::Component*, int> tips;   // control -> its entry in the table of tips
     TempoBox tempoBox;
     juce::Slider* delayTimeKnob = nullptr;   // rests while the delay follows the tempo
     juce::uint32 beatsSeen = 0;
@@ -161,6 +176,7 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
     void showView (int index) { panel.showView (index); }
     void refreshNow() { panel.refreshNow(); }
+    void showTip (const juce::String& controlId);   // puts up that control's tooltip, as hovering over it does
 
     void toggleFullScreen();
     bool isFilling() const { return filling; }
@@ -170,7 +186,20 @@ public:
 private:
     void timerCallback() override;
 
+    // Lives inside the editor (a plug-in's window belongs to its host), and asks the panel what to say.
+    class Tips final : public juce::TooltipWindow
+    {
+    public:
+        Tips (juce::Component& parent, AmpPanel& p) : juce::TooltipWindow (&parent, 600), panel (p) {}
+        juce::String getTipFor (juce::Component&) override;
+
+    private:
+        AmpPanel& panel;
+    };
+
     AmpPanel panel;
+    LeviathanLook tipLook;
+    Tips tips { *this, panel };
     bool filling = false, kiosk = false;
     int restoreW = 0, restoreH = 0, maxFillW = 0;
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LeviathanEditor)
