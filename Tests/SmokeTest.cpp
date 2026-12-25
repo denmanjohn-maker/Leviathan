@@ -308,6 +308,335 @@ void reverbTests()
     }
     check (diff < 1.0e-6f, "reverb: mix 0 colours the dry signal");
 }
+
+//==============================================================================
+// Total harmonic distortion and level of one amp channel for a 220 Hz sine at guitar level.
+struct ChannelReading { float thd, level; };
+
+ChannelReading measureChannel (int channel, float gain)
+{
+    const float fs = 96000.0f;
+    lev::AmpCore core;
+    core.prepare (fs);
+    lev::AmpParams p;
+    p.channel = channel;
+    p.gain = gain;
+    core.update (p);
+    std::vector<float> y (96000);
+    for (size_t i = 0; i < y.size(); ++i)
+        y[i] = core.process (0.1f * std::sin (2.0f * lev::kPi * 220.0f * (float) i / fs));
+    std::vector<float> settled (y.begin() + 48000, y.end());
+    const float fundamental = tone (settled, 220.0, fs);
+    double harmonics = 0.0;
+    for (int k = 2; k <= 12; ++k)
+    {
+        const float h = tone (settled, 220.0 * k, fs);
+        harmonics += (double) h * h;
+    }
+    return { (float) std::sqrt (harmonics) / fundamental, fundamental };
+}
+
+void channelTests()
+{
+    static const char* const names[] = { "Clean", "Crunch", "Lead" };
+    ChannelReading mid[3];
+    for (int ch = 0; ch < 3; ++ch)
+    {
+        const auto lo = measureChannel (ch, 0.2f), hi = measureChannel (ch, 1.0f);
+        mid[ch] = measureChannel (ch, 0.55f);
+        std::cout << juce::String (names[ch]).paddedRight (' ', 7) << " THD at gain 2 / 6 / 11: " << juce::String (100.0f * lo.thd, 1) << "% / "
+                  << juce::String (100.0f * mid[ch].thd, 1) << "% / " << juce::String (100.0f * hi.thd, 1) << "%   level at 6: "
+                  << juce::String (db (mid[ch].level), 1) << " dB" << std::endl;
+        check (hi.thd > lo.thd, juce::String (names[ch]) + ": gain does not add drive");
+    }
+    check (mid[0].thd < 0.08f, "Clean: not clean at half gain");
+    check (mid[1].thd > mid[0].thd * 2.0f && mid[2].thd > mid[1].thd, "channels are not ordered clean < crunch < lead");
+    check (std::abs (db (mid[0].level / mid[2].level)) < 3.5f && std::abs (db (mid[1].level / mid[2].level)) < 3.5f,
+           "channel levels are more than 3.5 dB apart");
+}
+
+void compressorTests()
+{
+    const float fs = 48000.0f;
+    auto levelOut = [&] (float in, float blend)
+    {
+        lev::Compressor c;
+        c.prepare (fs);
+        lev::Compressor::Params p;
+        p.sustain = 0.6f; p.blend = blend;
+        std::vector<float> x (48000);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = in * std::sin (2.0f * lev::kPi * 220.0f * (float) i / fs);
+        c.process (x.data(), (int) x.size(), p);
+        std::vector<float> settled (x.begin() + 24000, x.end());
+        return db (tone (settled, 220.0, fs));
+    };
+    const float quiet = levelOut (0.01f, 1.0f), loud = levelOut (0.5f, 1.0f);
+    std::cout << "compressor: 34 dB of input range comes out as " << juce::String (loud - quiet, 1) << " dB" << std::endl;
+    check (loud - quiet > 6.0f && loud - quiet < 20.0f, "compressor: not compressing about 4:1");
+    check (quiet > db (0.01f) + 3.0f, "compressor: no make-up gain on quiet playing");
+    check (std::abs (levelOut (0.5f, 0.0f) - db (0.5f)) < 0.1f, "compressor: blend 0 is not dry");
+}
+
+void graphicEqTests()
+{
+    const float fs = 48000.0f;
+    auto gainAt = [&] (const float* bands, float hz)
+    {
+        lev::GraphicEq eq;
+        eq.prepare (fs);
+        eq.update (bands, 0.0f);
+        std::vector<float> y (24000);
+        for (size_t i = 0; i < y.size(); ++i) y[i] = eq.process (std::sin (2.0f * lev::kPi * hz * (float) i / fs));
+        std::vector<float> settled (y.begin() + 12000, y.end());
+        return db (tone (settled, hz, fs));
+    };
+    float flat[lev::GraphicEq::numBands] = {};
+    check (std::abs (gainAt (flat, 1000.0f)) < 0.01f, "graphic EQ: flat is not unity");
+    for (int band = 0; band < lev::GraphicEq::numBands; ++band)
+    {
+        float bands[lev::GraphicEq::numBands] = {};
+        bands[band] = 12.0f;
+        const float hz = lev::GraphicEq::bandHz (band);
+        const float at = gainAt (bands, hz), away = gainAt (bands, band < 5 ? hz * 8.0f : hz / 8.0f);
+        check (std::abs (at - 12.0f) < 1.0f && std::abs (away) < 1.5f,
+               "graphic EQ: band " + juce::String (juce::roundToInt (hz)) + " Hz gives " + juce::String (at, 1) + " dB, " + juce::String (away, 1) + " dB three octaves away");
+    }
+}
+
+void chorusDelayTests()
+{
+    const float fs = 48000.0f;
+    juce::Random rnd (5);
+
+    // Chorus: transparent at mix 0, bounded and audibly different at mix 1.
+    for (int mode = 0; mode < 2; ++mode)
+    {
+        lev::Chorus ch;
+        ch.prepare (fs);
+        lev::Chorus::Params p;
+        p.mode = mode; p.mix = 0.0f;
+        float diff = 0.0f, peak = 0.0f, change = 0.0f;
+        std::vector<float> l (480), r (480);
+        for (int b = 0; b < 100; ++b)
+        {
+            for (size_t i = 0; i < 480; ++i) l[i] = r[i] = 0.5f * (rnd.nextFloat() * 2.0f - 1.0f);
+            const auto dry = l;
+            ch.process (l.data(), r.data(), 480, p);
+            for (size_t i = 0; i < 480; ++i) diff = juce::jmax (diff, std::abs (l[i] - dry[i]));
+        }
+        p.mix = 1.0f; p.depth = 1.0f; p.rateHz = 6.0f;
+        for (int b = 0; b < 300; ++b)
+        {
+            for (size_t i = 0; i < 480; ++i) l[i] = r[i] = 0.5f * (rnd.nextFloat() * 2.0f - 1.0f);
+            const auto dry = l;
+            ch.process (l.data(), r.data(), 480, p);
+            for (size_t i = 0; i < 480; ++i)
+            {
+                peak = juce::jmax (peak, std::abs (l[i]));
+                change = juce::jmax (change, std::abs (l[i] - dry[i]), std::abs (l[i] - r[i]));
+            }
+        }
+        check (diff < 1.0e-6f, "chorus: mix 0 colours the dry signal");
+        check (std::isfinite (peak) && peak < 2.0f && change > 0.05f, "chorus: mix 1 is silent, unstable or mono");
+    }
+
+    // Delay: the first repeat lands on the set time at the mix level, later ones fall by the feedback.
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        static const char* const names[] = { "Digital", "Tape", "Ping Pong" };
+        lev::Delay d;
+        d.prepare (fs);
+        lev::Delay::Params p;
+        p.mode = mode; p.timeMs = 250.0f; p.feedback = 0.5f; p.mix = 0.5f; p.tone = 1.0f;
+        const int n = 96000;
+        std::vector<float> l ((size_t) n, 0.0f), r ((size_t) n, 0.0f);
+        for (int i = 0; i < 480; ++i)   // a 10 ms burst of 1 kHz
+            l[(size_t) i] = r[(size_t) i] = 0.5f * std::sin (2.0f * lev::kPi * 1000.0f * (float) i / fs);
+        std::vector<float> first (l.begin(), l.begin() + 480);
+        for (int pos = 0; pos < n; pos += 480)   // settle the mix, then process
+            d.process (l.data() + pos, r.data() + pos, 480, p);
+
+        auto burst = [&] (const std::vector<float>& x, int at)
+        {
+            double e = 0.0;
+            for (int i = at; i < at + 480; ++i) e += (double) x[(size_t) i] * x[(size_t) i];
+            return (float) std::sqrt (e / 480.0);
+        };
+        const int t = 12000;   // 250 ms
+        const float e1 = juce::jmax (burst (l, t), burst (r, t)), e2 = juce::jmax (burst (l, 2 * t), burst (r, 2 * t));
+        const float gap = juce::jmax (burst (l, t / 2), burst (r, t / 2));
+        std::cout << "delay " << juce::String (names[mode]).paddedRight (' ', 9) << " repeats " << juce::String (db (e1), 1) << " dB, "
+                  << juce::String (db (e2), 1) << " dB; between them " << juce::String (db (gap), 1) << " dB" << std::endl;
+        check (e1 > 0.02f && gap < e1 * 0.05f, juce::String (names[mode]) + " delay: first repeat is not on the set time");
+        check (e2 < e1 * 0.95f && e2 > e1 * 0.15f, juce::String (names[mode]) + " delay: repeats do not decay with the feedback");
+        if (mode == lev::Delay::pingPong)
+            check (burst (l, t) > 4.0f * burst (r, t) && burst (r, 2 * t) > 4.0f * burst (l, 2 * t), "ping pong delay: repeats do not alternate sides");
+
+        // Maximum feedback with a loud input stays bounded.
+        d.prepare (fs);
+        p.feedback = 1.0f; p.mix = 1.0f; p.timeMs = 60.0f;
+        float peak = 0.0f;
+        std::vector<float> a (480), b (480);
+        for (int blk = 0; blk < 2000; ++blk)
+        {
+            for (size_t i = 0; i < 480; ++i) a[i] = b[i] = 0.5f * (rnd.nextFloat() * 2.0f - 1.0f);
+            d.process (a.data(), b.data(), 480, p);
+            for (auto v : a) peak = juce::jmax (peak, std::abs (v));
+        }
+        check (std::isfinite (peak) && peak < 12.0f, juce::String (names[mode]) + " delay: unbounded at full feedback (" + juce::String (peak, 1) + ")");
+    }
+    check (std::abs (lev::Delay::syncBeats (2) - 0.75f) < 1.0e-6f && std::abs (lev::Delay::syncBeats (5) - 0.25f) < 1.0e-6f, "delay: sync note lengths");
+}
+
+// A plucked-string-like test note: fundamental plus strong harmonics.
+float stringTone (double hz, int i, double fs)
+{
+    const double ph = 2.0 * juce::MathConstants<double>::pi * hz * i / fs;
+    return (float) (0.2 * (std::sin (ph) + 0.8 * std::sin (2.0 * ph + 0.5) + 0.5 * std::sin (3.0 * ph + 1.1) + 0.3 * std::sin (5.0 * ph)));
+}
+
+void tunerTests()
+{
+    float worst = 0.0f;
+    for (double fs : { 44100.0, 48000.0, 96000.0 })
+        for (double hz : { 30.87, 41.20, 61.74, 82.41, 110.0, 146.83, 196.0, 246.94, 329.63, 440.0, 659.26, 987.77 })   // B0 .. B5
+        {
+            lev::Tuner tuner;
+            tuner.prepare (fs);
+            std::vector<float> x ((size_t) (fs * 0.4));
+            const double played = hz * std::pow (2.0, 7.0 / 1200.0);   // 7 cents sharp
+            for (size_t i = 0; i < x.size(); ++i) x[i] = stringTone (played, (int) i, fs);
+            for (size_t pos = 0; pos < x.size(); pos += 512)
+            {
+                tuner.push (x.data() + pos, (int) juce::jmin ((size_t) 512, x.size() - pos));
+                lev::PitchResult ignore;
+                tuner.poll (ignore);
+            }
+            const auto r = tuner.analyseNow();
+            const float error = r.valid ? 1200.0f * std::log2 (r.hz / (float) played) : 1000.0f;
+            worst = juce::jmax (worst, std::abs (error));
+            check (r.valid && std::abs (error) < 2.0f,
+                   "tuner: " + juce::String (hz, 2) + " Hz at " + juce::String (juce::roundToInt (fs)) + " read as " + juce::String (r.hz, 2));
+            check (! r.valid || std::abs (r.cents() - 7.0f) < 2.0f, "tuner: cents offset wrong at " + juce::String (hz, 2) + " Hz");
+        }
+    std::cout << "tuner: worst error " << juce::String (worst, 2) << " cents over B0..B5 at 44.1 / 48 / 96 kHz" << std::endl;
+
+    lev::Tuner tuner;
+    tuner.prepare (48000.0);
+    std::vector<float> silence (24000, 0.0f);
+    tuner.push (silence.data(), 24000);
+    check (! tuner.analyseNow().valid, "tuner: reads a pitch from silence");
+}
+
+void transposeTests()
+{
+    const float fs = 48000.0f;
+    for (int semis : { -12, -7, -5, -2, -1, 1, 2, 5, 7, 12 })
+        for (double hz : { 82.41, 196.0, 329.63 })
+        {
+            lev::Transposer tr;
+            tr.prepare (fs);
+            tr.setSemitones (semis);
+            lev::Tuner tuner;
+            tuner.prepare (fs);
+            const int n = 72000;
+            std::vector<float> y ((size_t) n);
+            for (int i = 0; i < n; ++i) y[(size_t) i] = tr.process (stringTone (hz, i, fs));
+            const double want = hz * std::pow (2.0, semis / 12.0);
+
+            // Pitch, and how much of the output is the shifted note rather than splice noise
+            tuner.push (y.data() + 24000, n - 24000);
+            const auto r = tuner.analyseNow();
+            const float error = r.valid ? 1200.0f * std::log2 (r.hz / (float) want) : 1000.0f;
+            std::vector<float> settled (y.begin() + 24000, y.end());
+            double total = 0.0, partials = 0.0;
+            for (auto v : settled) total += (double) v * v;
+            total = std::sqrt (total / (double) settled.size());
+            for (int k : { 1, 2, 3, 5 })
+            {
+                float best = 0.0f;   // the detector's pitch can sit a hair off: search around each partial
+                for (double off = -0.6; off <= 0.6; off += 0.05)
+                    best = juce::jmax (best, tone (settled, want * k * (1.0 + off / 100.0), fs));
+                partials += 0.5 * (double) best * best;
+            }
+            const float purity = (float) (std::sqrt (partials) / total);
+            if (hz < 100.0)
+                std::cout << "transpose " << juce::String (semis).paddedLeft (' ', 3) << ": low E reads " << juce::String (error, 1)
+                          << " cents off, " << juce::roundToInt (100.0f * purity) << "% of the output is the shifted note" << std::endl;
+            check (r.valid && std::abs (error) < 8.0f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: pitch off by " + juce::String (error, 1) + " cents");
+            check (purity > 0.8f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: splices audible (" + juce::String (purity, 2) + ")");
+        }
+
+    lev::Transposer tr;
+    tr.prepare (fs);
+    tr.setSemitones (0);
+    bool wire = true;
+    juce::Random rnd (6);
+    for (int i = 0; i < 10000; ++i)
+    {
+        const float x = rnd.nextFloat() - 0.5f;
+        if (! juce::exactlyEqual (tr.process (x), x)) wire = false;
+    }
+    check (wire, "transpose 0 is not a straight wire");
+}
+
+// Audio Unit hosts order parameters by version hint: the ones 0.1.0 shipped must keep 1 and later ones be higher.
+void versionHintTests (juce::AudioProcessor& p)
+{
+    static const juce::StringArray released {
+        "amplitude", "bass", "bias", "boost", "bypass", "cabA", "cabB", "cabMix", "depth", "feedback", "gain", "gate",
+        "gateDecay", "gateMode", "gateOn", "input", "irBypass", "low", "master", "mid", "mod", "odDrive", "odLevel",
+        "odTone", "odVoice", "os", "output", "phaserDepth", "phaserFb", "phaserMix", "phaserOn", "phaserPos",
+        "phaserRate", "phaserStages", "poweramp", "presence", "punch", "punish", "resA", "resB", "reverbDecay",
+        "reverbMix", "reverbOn", "reverbPre", "reverbTone", "reverbType", "routing", "sag", "snarl", "treble", "tube" };
+    int found = 0;
+    for (auto* param : p.getParameters())
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param);
+        const bool old = released.contains (rp->getParameterID());
+        found += old ? 1 : 0;
+        check (old ? rp->getVersionHint() == 1 : rp->getVersionHint() > 1,
+               "version hint of " + rp->getParameterID() + " is " + juce::String (rp->getVersionHint()));
+    }
+    check (found == released.size(), "a parameter released in 0.1.0 is missing");
+}
+
+void userPresetTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-preset-test");
+    dir.deleteRecursively();
+    LeviathanProcessor::setUserPresetDir (dir);
+
+    p.setCurrentProgram (5);
+    setParam (p, "channel", 1.0f);
+    setParam (p, "delayOn", 1.0f);
+    setParam (p, "eq3", -7.5f);
+    setParam (p, "transpose", 10.0f);   // global: must not be stored or recalled
+    std::vector<float> saved;
+    for (auto* param : p.getParameters()) saved.push_back (param->getValue());
+    check (proc.saveUserPreset ("Test: Riff/One"), "user preset: save failed");
+    check (LeviathanProcessor::getUserPresetNames().size() == 1, "user preset: not listed after saving");
+    const auto name = LeviathanProcessor::getUserPresetNames()[0];
+
+    p.setCurrentProgram (12);
+    setParam (p, "transpose", 14.0f);
+    check (proc.getCurrentUserPreset().isEmpty(), "user preset: still current after choosing a factory preset");
+    check (proc.loadUserPreset (name), "user preset: load failed");
+    check (proc.getCurrentUserPreset() == name, "user preset: not current after loading");
+    for (int i = 0; i < p.getParameters().size(); ++i)
+    {
+        auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p.getParameters()[i]);
+        if (rp->getParameterID() == "transpose")
+            check (std::abs (rp->convertFrom0to1 (rp->getValue()) - 14.0f) < 0.01f, "user preset: changed the transpose setting");
+        else
+            check (std::abs (rp->getValue() - saved[(size_t) i]) < 1.0e-5f, "user preset round trip: " + rp->getName (64));
+    }
+    check (! proc.loadUserPreset ("no such preset"), "user preset: loaded a missing file");
+    check (proc.deleteUserPreset (name) && LeviathanProcessor::getUserPresetNames().isEmpty(), "user preset: delete failed");
+    setParam (p, "transpose", 12.0f);
+    dir.deleteRecursively();
+}
 }
 
 int main (int argc, char** argv)
@@ -338,7 +667,8 @@ int main (int argc, char** argv)
         }
 
     // Toggle every switch / tube type once.
-    for (auto* id : { "punish", "boost", "low", "mod", "punch", "irBypass", "phaserOn", "reverbOn", "gateMode", "phaserPos", "phaserStages" })
+    for (auto* id : { "punish", "boost", "low", "mod", "punch", "irBypass", "phaserOn", "reverbOn", "gateMode", "phaserPos", "phaserStages",
+                      "compOn", "eqOn", "chorusOn", "chorusMode", "delayOn" })
     {
         setParam (*p, id, 1.0f);
         check (run (*p, false, 48000.0, 256, 0.4).finite, juce::String (id) + " on");
@@ -356,8 +686,41 @@ int main (int argc, char** argv)
             const auto s = run (*p, false, 48000.0, 256, 0.4);
             check (s.finite && s.peak < 6.0f, "voice " + juce::String (voice) + " reverb " + juce::String (type));
         }
+    for (int mode = 0; mode < 3; ++mode)
+        for (int sync = 0; sync < 6; sync += 5)
+        {
+            setParam (*p, "delayMode", (float) mode);
+            setParam (*p, "delaySync", (float) sync);
+            const auto s = run (*p, false, 48000.0, 256, 0.4);
+            check (s.finite && s.peak < 6.0f, "delay mode " + juce::String (mode) + " sync " + juce::String (sync));
+        }
+    for (int channel = 0; channel < 3; ++channel)
+        for (int semis : { 0, 7, 12, 24 })   // transpose -12, -5, 0, +12
+        {
+            setParam (*p, "channel", (float) channel);
+            setParam (*p, "transpose", (float) semis);
+            const auto s = run (*p, false, channel == 1 ? 44100.0 : 48000.0, 256, 0.4);
+            check (s.finite && s.peak < 6.0f && s.rms > 0.003f, "channel " + juce::String (channel) + " transpose " + juce::String (semis - 12));
+        }
+    setParam (*p, "transpose", 12.0f);
     setParam (*p, "poweramp", 0.0f);
     check (run (*p, false, 48000.0, 256, 0.4).finite, "power amp off");
+
+    // Tuner: muted output while it is open, and it hears the guitar through the plug-in.
+    {
+        auto& proc = dynamic_cast<LeviathanProcessor&> (*p);
+        p->setCurrentProgram (1);
+        proc.tunerOn = true;
+        check (juce::exactlyEqual (run (*p, false).peak, 0.0f), "tuner does not mute the output");
+        run (*p, false);   // time for the meter to fall back from the level before the mute
+        check (proc.meterOut.load() < 0.004f, "output meter still lit while the tuner mutes the output");   // under its lowest lamp
+        const auto r = proc.tuner.analyseNow();
+        check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 82.41f)) < 5.0f, "tuner in the plug-in: low E read as " + juce::String (r.hz, 2));
+        proc.tunerMute = false;
+        check (run (*p, false).rms > 0.01f, "tuner with mute off silences the output");
+        proc.tunerMute = true;
+        proc.tunerOn = false;
+    }
 
     // Gate keeps silence silent even at full gain.
     p->setCurrentProgram (2);
@@ -365,6 +728,14 @@ int main (int argc, char** argv)
     std::cout << "silence in -> peak " << quiet.peak << std::endl;
     check (quiet.peak < 1.0e-4f, "silence is not silent");
 
+    versionHintTests (*p);
+    channelTests();
+    compressorTests();
+    graphicEqTests();
+    chorusDelayTests();
+    tunerTests();
+    transposeTests();
+    userPresetTests (*p);
     suppressorTests();
     overdriveTests();
     phaserTests();
@@ -373,6 +744,10 @@ int main (int argc, char** argv)
     // CPU cost with every pedal on, 4x oversampling, 48 kHz, 256-sample blocks.
     {
         p->setCurrentProgram (p->getNumPrograms() - 1);
+        for (auto* id : { "punish", "phaserOn", "compOn", "eqOn", "chorusOn", "delayOn", "reverbOn" })
+            setParam (*p, id, 1.0f);
+        setParam (*p, "channel", 2.0f);
+        setParam (*p, "transpose", 7.0f);
         setParam (*p, "os", 2.0f);
         run (*p, false, 48000.0, 256, 0.3);
         const auto start = juce::Time::getMillisecondCounterHiRes();
@@ -391,7 +766,8 @@ int main (int argc, char** argv)
             p->processBlock (buf, midi);
         }
         const double elapsed = (juce::Time::getMillisecondCounterHiRes() - start) / 1000.0;
-        std::cout << "CPU: " << juce::String (100.0 * elapsed / seconds, 1) << "% of one core (all pedals on, 4x)" << std::endl;
+        std::cout << "CPU: " << juce::String (100.0 * elapsed / seconds, 1) << "% of one core (all eight pedals on, transposed, 4x)" << std::endl;
+        setParam (*p, "transpose", 12.0f);
     }
 
     // State round trip.
@@ -421,11 +797,36 @@ int main (int argc, char** argv)
             check (juce::PNGImageFormat().writeImageToStream (img, out), juce::String ("write ") + name);
         };
 
-        static const char* const files[] = { "front.png", "rear.png", "pedals.png" };
-        for (int v = 0; v < 3; ++v)
+        static const char* const files[] = { "front.png", "rear.png", "pedals.png", "pedals2.png" };
+        for (int v = 0; v < 4; ++v)
         {
             editor->showView (v);
             save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), files[v]);
+        }
+
+        // Tuner over the amp face, reading a low E that is a few cents flat.
+        {
+            auto& proc = dynamic_cast<LeviathanProcessor&> (*p);
+            editor->showView (0);
+            proc.tunerOn = true;
+            p->prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < 240; ++b)   // long enough for the output meter to fall back under the mute
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float x = stringTone (82.41 * std::pow (2.0, -6.0 / 1200.0), b * 512 + i, 48000.0);
+                    buf.setSample (0, i, x);
+                    buf.setSample (1, i, x);
+                }
+                p->processBlock (buf, midi);
+            }
+            for (int tick = 0; tick < 3; ++tick)
+                editor->refreshNow();   // the editor's timer polls the tuner
+            save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "tuner.png");
+            proc.tunerOn = false;
+            editor->refreshNow();
         }
 
         // Fill-the-screen toggle (the path a plug-in host gets): grows with the aspect kept, then restores.
@@ -448,17 +849,17 @@ int main (int argc, char** argv)
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         const auto full = editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f);
         std::cout << "full screen first paint (renders artwork at 3x): "
-                  << juce::String (juce::Time::getMillisecondCounterHiRes() - t0, 0) << " ms" << std::endl;
+                  << juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t0) << " ms" << std::endl;
         save (full, "fullscreen.png");
         for (auto corner : { juce::Point<int> (4, 4), juce::Point<int> (4, full.getHeight() - 5),   // letterbox bars (the resize grip sits bottom right)
                              juce::Point<int> (8, full.getHeight() / 2) })                                          // beside the amp
             check (full.getPixelAt (corner.x, corner.y) == juce::Colours::black, "full screen backdrop is black");
-        for (int v = 1; v < 3; ++v)
+        for (int v = 1; v < 4; ++v)
         {
             editor->showView (v);
             const auto t1 = juce::Time::getMillisecondCounterHiRes();
             editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
-            std::cout << "page switch at 3x: " << juce::String (juce::Time::getMillisecondCounterHiRes() - t1, 0) << " ms" << std::endl;
+            std::cout << "page switch at 3x: " << juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - t1) << " ms" << std::endl;
         }
 
         // App icon (commit as Resources/icon.png).

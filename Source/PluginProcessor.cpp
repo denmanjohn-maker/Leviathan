@@ -5,33 +5,77 @@ namespace
 {
 using Layout = juce::AudioProcessorValueTreeState::ParameterLayout;
 
+// Audio Unit hosts order parameters by version hint, so a parameter added after a release must carry a
+// higher hint than every parameter in that release, or saved automation can land on the wrong control.
+// IDs are listed under the release they first shipped in; anything unlisted is new in the next one.
+juce::ParameterID pid (const juce::String& id)
+{
+    static const juce::StringArray v010 {
+        "amplitude", "bass", "bias", "boost", "bypass", "cabA", "cabB", "cabMix", "depth", "feedback", "gain", "gate",
+        "gateDecay", "gateMode", "gateOn", "input", "irBypass", "low", "master", "mid", "mod", "odDrive", "odLevel",
+        "odTone", "odVoice", "os", "output", "phaserDepth", "phaserFb", "phaserMix", "phaserOn", "phaserPos",
+        "phaserRate", "phaserStages", "poweramp", "presence", "punch", "punish", "resA", "resB", "reverbDecay",
+        "reverbMix", "reverbOn", "reverbPre", "reverbTone", "reverbType", "routing", "sag", "snarl", "treble", "tube" };
+    return { id, v010.contains (id) ? 1 : 2 };   // 2: added in 0.2.0
+}
+
 void addKnob (Layout& l, const char* id, const char* name, float def)
 {
-    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
                                                         juce::NormalisableRange<float> (0.0f, 11.0f, 0.01f), def));
 }
 
 void addUnit (Layout& l, const char* id, const char* name, float def)
 {
-    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
                                                         juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), def));
 }
 
 void addDb (Layout& l, const char* id, const char* name)
 {
-    l.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
+    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
                                                         juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
                                                         juce::AudioParameterFloatAttributes().withLabel ("dB")));
 }
 
+void addBandDb (Layout& l, const juce::String& id, const juce::String& name)
+{
+    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
+                                                        juce::NormalisableRange<float> (-12.0f, 12.0f, 0.1f), 0.0f,
+                                                        juce::AudioParameterFloatAttributes().withLabel ("dB")));
+}
+
+juce::String bandName (int i)
+{
+    const float hz = lev::GraphicEq::bandHz (i);
+    return hz >= 1000.0f ? juce::String (juce::roundToInt (hz / 1000.0f)) + "k" : juce::String (juce::roundToInt (hz));
+}
+
+juce::StringArray transposeNames()
+{
+    juce::StringArray names;
+    for (int s = -12; s <= 12; ++s)
+        names.add (s > 0 ? "+" + juce::String (s) : juce::String (s));
+    return names;
+}
+
+// Settings that belong to the player's rig and session, not to a tone: presets leave them alone.
+bool isGlobalParam (const juce::String& id)
+{
+    static const juce::StringArray global { "input", "output", "os", "bypass", "transpose" };
+    return global.contains (id);
+}
+
+juce::File presetDirOverride;
+
 void addSwitch (Layout& l, const char* id, const char* name, bool def)
 {
-    l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, def));
+    l.add (std::make_unique<juce::AudioParameterBool> (pid (id), name, def));
 }
 
 void addChoice (Layout& l, const char* id, const char* name, const juce::StringArray& choices, int def)
 {
-    l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { id, 1 }, name, choices, def));
+    l.add (std::make_unique<juce::AudioParameterChoice> (pid (id), name, choices, def));
 }
 
 juce::StringArray cabNames()
@@ -54,6 +98,8 @@ struct Preset
 // Tubes: 0 6L6, 1 EL34, 2 KT88.  Routing: 0 Mono, 1 Stereo, 2 Wide.
 // Overdrive (on with "punish"): odVoice 0 Mid Hump, 1 Tight, 2 Chainsaw, 3 Rodent.  gateMode 0 Gate, 1 Suppress.
 // Reverb type: 0 Room, 1 Plate, 2 Hall, 3 Cathedral.  phaserPos 0 Pre Amp, 1 Post Cab.
+// Channel: 0 Clean, 1 Crunch, 2 Lead (default).  chorusMode 0 Classic, 1 Tri.  delayMode 0 Digital, 1 Tape, 2 Ping Pong.
+// delaySync 0 Free, 1 1/4, 2 dotted 1/8, 3 1/8, 4 1/8 triplet, 5 1/16.  eq0..eq8 are dB at 62 Hz .. 16 kHz.
 const std::vector<Preset>& presets()
 {
     static const std::vector<Preset> p {
@@ -87,6 +133,11 @@ const std::vector<Preset>& presets()
         { "Thrash Metal", "Teutonic Saw",       // harsher top, more gain
           { { "punish", 1 }, { "boost", 1 }, { "gain", 6.0f }, { "bass", 5.0f }, { "mid", 4.0f }, { "treble", 8.0f },
             { "presence", 7.5f }, { "tube", 1 }, { "snarl", 0.65f }, { "cabA", 0 }, { "gate", 0.5f } } },
+        { "Thrash Metal", "Cowboy Scoop",       // razor-edged groove scoop carved with the graphic EQ
+          { { "punish", 1 }, { "odVoice", 1 }, { "odDrive", 0.25f }, { "gain", 6.5f }, { "bass", 6.0f }, { "mid", 3.5f },
+            { "treble", 7.0f }, { "presence", 7.0f }, { "feedback", 0.75f }, { "sag", 0.1f }, { "cabA", 2 }, { "gate", 0.55f },
+            { "gateDecay", 0.3f }, { "eqOn", 1 }, { "eq0", 3.0f }, { "eq1", 2.0f }, { "eq3", -4.0f }, { "eq4", -5.0f },
+            { "eq5", 1.0f }, { "eq6", 4.0f }, { "eq7", 2.0f } } },
 
         // --- Metalcore
         { "Metalcore", "Massachusetts Chug",    // boosted, tight, mids present
@@ -142,6 +193,31 @@ const std::vector<Preset>& presets()
             { "cabA", 3 }, { "cabB", 7 }, { "cabMix", 0.4f }, { "gate", 0.1f }, { "gateMode", 1 }, { "phaserOn", 1 },
             { "phaserPos", 1 }, { "phaserStages", 1 }, { "phaserRate", 0.1f }, { "phaserMix", 0.6f }, { "reverbOn", 1 },
             { "reverbType", 2 }, { "reverbMix", 0.3f }, { "reverbDecay", 0.7f } } },
+        { "Leads & Ambient", "Gothenburg Lead",     // harmonised melodic lead with a dotted echo
+          { { "punish", 1 }, { "odDrive", 0.45f }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 6.0f },
+            { "presence", 5.5f }, { "tube", 1 }, { "sag", 0.4f }, { "cabA", 1 }, { "gate", 0.3f }, { "gateMode", 1 },
+            { "gateDecay", 0.7f }, { "delayOn", 1 }, { "delaySync", 2 }, { "delayTime", 0.68f }, { "delayFb", 0.3f },
+            { "delayMix", 0.22f }, { "delayTone", 0.45f }, { "reverbOn", 1 }, { "reverbType", 1 }, { "reverbMix", 0.14f },
+            { "eqOn", 1 }, { "eq4", 2.5f }, { "eq5", 1.5f } } },
+
+        // --- Clean and crunch channels
+        { "Clean & Crunch", "Fade to Clean",        // chorused clean intro
+          { { "channel", 0 }, { "gain", 4.5f }, { "bass", 5.5f }, { "mid", 4.0f }, { "treble", 6.5f }, { "presence", 6.0f },
+            { "master", 5.5f }, { "cabA", 1 }, { "gate", 0.1f }, { "gateMode", 1 }, { "compOn", 1 }, { "compSustain", 0.5f },
+            { "chorusOn", 1 }, { "chorusRate", 0.3f }, { "chorusDepth", 0.5f }, { "chorusMix", 0.55f },
+            { "reverbOn", 1 }, { "reverbType", 2 }, { "reverbMix", 0.24f }, { "reverbDecay", 0.4f } } },
+        { "Clean & Crunch", "Frostbitten Arpeggio", // cold clean interlude lost in tape echo and a cathedral
+          { { "channel", 0 }, { "gain", 5.0f }, { "bass", 4.5f }, { "mid", 4.5f }, { "treble", 7.0f }, { "presence", 6.5f },
+            { "master", 5.5f }, { "cabA", 5 }, { "gate", 0.1f }, { "gateMode", 1 }, { "compOn", 1 }, { "compSustain", 0.4f },
+            { "delayOn", 1 }, { "delayMode", 1 }, { "delayTime", 0.66f }, { "delayFb", 0.42f }, { "delayMix", 0.3f },
+            { "reverbOn", 1 }, { "reverbType", 3 }, { "reverbMix", 0.34f }, { "reverbDecay", 0.45f }, { "reverbTone", 0.45f } } },
+        { "Clean & Crunch", "Iron Gallop",          // classic heavy metal rhythm crunch
+          { { "channel", 1 }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 6.5f }, { "presence", 6.0f },
+            { "tube", 1 }, { "feedback", 0.45f }, { "cabA", 1 }, { "gate", 0.3f } } },
+        { "Clean & Crunch", "Sabbath Sludge",       // loose, saturated doom crunch
+          { { "channel", 1 }, { "mod", 1 }, { "gain", 8.5f }, { "bass", 7.0f }, { "mid", 6.0f }, { "treble", 5.0f },
+            { "presence", 4.5f }, { "depth", 7.0f }, { "tube", 2 }, { "sag", 0.7f }, { "bias", 0.6f }, { "feedback", 0.3f },
+            { "cabA", 3 }, { "gate", 0.2f }, { "gateMode", 1 } } },
     };
     return p;
 }
@@ -154,6 +230,8 @@ Layout LeviathanProcessor::createLayout()
     addDb (l, "input", "Input");
     addDb (l, "output", "Output");
 
+    addChoice (l, "channel", "Channel", { "Clean", "Crunch", "Lead" }, 2);
+    addChoice (l, "transpose", "Transpose", transposeNames(), 12);
     addKnob (l, "gain", "Preamp Gain", 6.5f);
     addKnob (l, "bass", "Bass", 5.5f);
     addKnob (l, "mid", "Middle", 5.0f);
@@ -190,6 +268,32 @@ Layout LeviathanProcessor::createLayout()
     addUnit (l, "reverbPre", "Reverb Pre-Delay", 0.1f);
     addUnit (l, "reverbTone", "Reverb Tone", 0.5f);
     addSwitch (l, "mod", "Mod", false);
+
+    addSwitch (l, "compOn", "Compressor", false);
+    addUnit (l, "compSustain", "Compressor Sustain", 0.5f);
+    addUnit (l, "compAttack", "Compressor Attack", 0.4f);
+    addUnit (l, "compLevel", "Compressor Level", 0.5f);
+    addUnit (l, "compBlend", "Compressor Blend", 1.0f);
+
+    addSwitch (l, "eqOn", "Equaliser", false);
+    for (int i = 0; i < lev::GraphicEq::numBands; ++i)
+        addBandDb (l, "eq" + juce::String (i), "Equaliser " + bandName (i));
+    addBandDb (l, "eqLevel", "Equaliser Level");
+
+    addSwitch (l, "chorusOn", "Chorus", false);
+    addChoice (l, "chorusMode", "Chorus Mode", { "Classic", "Tri" }, 0);
+    addUnit (l, "chorusRate", "Chorus Rate", 0.35f);
+    addUnit (l, "chorusDepth", "Chorus Depth", 0.5f);
+    addUnit (l, "chorusMix", "Chorus Mix", 0.5f);
+    addUnit (l, "chorusTone", "Chorus Tone", 0.6f);
+
+    addSwitch (l, "delayOn", "Delay", false);
+    addChoice (l, "delayMode", "Delay Mode", { "Digital", "Tape", "Ping Pong" }, 0);
+    addChoice (l, "delaySync", "Delay Sync", { "Free", "1/4", "1/8 Dotted", "1/8", "1/8 Triplet", "1/16" }, 0);
+    addUnit (l, "delayTime", "Delay Time", 0.65f);
+    addUnit (l, "delayFb", "Delay Feedback", 0.35f);
+    addUnit (l, "delayMix", "Delay Mix", 0.25f);
+    addUnit (l, "delayTone", "Delay Tone", 0.5f);
 
     addChoice (l, "tube", "Power Tubes", { "6L6", "EL34", "KT88" }, 0);
     addUnit (l, "bias", "Bias", 0.5f);
@@ -259,6 +363,16 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     phaserPost[1].prepare ((float) sampleRate, lev::kPi * 0.5f);   // quarter-cycle offset for stereo movement
     reverb.prepare ((float) sampleRate);
     reverbWasOn = false;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        transposers[(size_t) ch].prepare ((float) sampleRate);
+        compressors[(size_t) ch].prepare ((float) sampleRate);
+        graphicEqs[(size_t) ch].prepare ((float) sampleRate);
+    }
+    chorus.prepare ((float) sampleRate);
+    delay.prepare ((float) sampleRate);
+    chorusWasOn = delayWasOn = false;
+    tuner.prepare (sampleRate);
 
     const juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, 2 };
     for (auto& c : cabs)
@@ -336,12 +450,22 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     if (numIn == 0 || numOut == 0)
         return;
+    ++audioBlocks;
+
+    if (auto* head = getPlayHead())
+        if (const auto pos = head->getPosition())
+            if (const auto bpm = pos->getBpm())
+                hostBpm = (float) juce::jlimit (20.0, 400.0, *bpm);
 
     if (bypassParam->get())
     {
+        if (tunerOn.load())
+            tuner.push (buffer.getReadPointer (0), total);   // the tuner still works in standby
         if (numIn == 1 && numOut == 2)
             buffer.copyFrom (1, 0, buffer, 0, 0, total);
         outputLevel = 0.0f;
+        inputLevel = 0.0f;
+        meterOut = 0.0f;
         return;
     }
 
@@ -378,11 +502,30 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
 
     // --- Input gain + gate (base rate)
     inGain.setTargetValue (lev::dbToGain (raw ("input")));
+    float inPeak = 0.0f;
     for (int i = 0; i < n; ++i)
     {
         const float g = inGain.getNextValue();
         for (int ch = 0; ch < ampCh; ++ch)
+        {
             io[ch][i] *= g;
+            inPeak = juce::jmax (inPeak, std::abs (io[ch][i]));
+        }
+    }
+    const float meterDecay = std::exp (-(float) n / (0.3f * (float) sampleRate));
+    inputLevel = juce::jmax (inPeak, inputLevel.load() * meterDecay);
+
+    const bool tuning = tunerOn.load();
+    if (tuning)
+        tuner.push (io[0], n);
+
+    const int semitones = (int) raw ("transpose") - 12;
+    for (int ch = 0; ch < ampCh; ++ch)
+    {
+        auto& tr = transposers[(size_t) ch];
+        tr.setSemitones (semitones);
+        for (int i = 0; i < n; ++i)
+            io[ch][i] = tr.process (io[ch][i]);
     }
 
     lev::Suppressor::Params sp;
@@ -393,6 +536,17 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
     for (int ch = 0; ch < ampCh; ++ch)
         reduction = juce::jmin (reduction, suppressors[(size_t) ch].process (io[ch], n, sp));
     gateReduction = reduction;
+
+    float squeeze = 1.0f;
+    if (raw ("compOn") > 0.5f)
+    {
+        lev::Compressor::Params cp;
+        cp.sustain = raw ("compSustain");     cp.attack = raw ("compAttack");
+        cp.level = raw ("compLevel");         cp.blend = raw ("compBlend");
+        for (int ch = 0; ch < ampCh; ++ch)
+            squeeze = juce::jmin (squeeze, compressors[(size_t) ch].process (io[ch], n, cp));
+    }
+    compReduction = squeeze;
 
     // --- Pedals in front of the amp
     const bool odOn = raw ("punish") > 0.5f;
@@ -419,6 +573,7 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
     p.mod = raw ("mod") > 0.5f;
     p.powerAmp = raw ("poweramp") > 0.5f;
     p.tube = (int) raw ("tube");
+    p.channel = (int) raw ("channel");
 
     const int factorIndex = (int) raw ("os");
     if (factorIndex != activeFactorIndex)
@@ -472,6 +627,21 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
             for (int i = 0; i < n; ++i)
                 io[ch][i] = punchHigh[(size_t) ch].process (punchLow[(size_t) ch].process (io[ch][i]));
 
+    if (raw ("eqOn") > 0.5f)
+    {
+        float bands[lev::GraphicEq::numBands];
+        static const char* const ids[lev::GraphicEq::numBands] = { "eq0", "eq1", "eq2", "eq3", "eq4", "eq5", "eq6", "eq7", "eq8" };
+        for (int i = 0; i < lev::GraphicEq::numBands; ++i)
+            bands[i] = raw (ids[i]);
+        for (int ch = 0; ch < ampCh; ++ch)
+        {
+            auto& eq = graphicEqs[(size_t) ch];
+            eq.update (bands, raw ("eqLevel"));
+            for (int i = 0; i < n; ++i)
+                io[ch][i] = eq.process (io[ch][i]);
+        }
+    }
+
     if (ampCh == 1)
         juce::FloatVectorOperations::copy (io[1], io[0], n);
 
@@ -517,6 +687,39 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
             for (int i = 0; i < n; ++i)
                 io[ch][i] = phaserPost[(size_t) ch].process (io[ch][i], pp);
 
+    if (raw ("chorusOn") > 0.5f)
+    {
+        lev::Chorus::Params cp;
+        cp.mode = (int) raw ("chorusMode");   cp.rateHz = lev::Chorus::rateFromUnit (raw ("chorusRate"));
+        cp.depth = raw ("chorusDepth");       cp.mix = raw ("chorusMix");
+        cp.tone = raw ("chorusTone");
+        chorus.process (io[0], io[1], n, cp);
+        chorusWasOn = true;
+    }
+    else if (chorusWasOn)
+    {
+        chorus.reset();
+        chorusWasOn = false;
+    }
+
+    if (raw ("delayOn") > 0.5f)
+    {
+        lev::Delay::Params dp;
+        const int sync = (int) raw ("delaySync");
+        dp.mode = (int) raw ("delayMode");
+        dp.timeMs = sync == 0 ? lev::Delay::timeFromUnit (raw ("delayTime"))
+                              : 60000.0f / hostBpm.load() * lev::Delay::syncBeats (sync);
+        dp.feedback = raw ("delayFb");        dp.mix = raw ("delayMix");
+        dp.tone = raw ("delayTone");
+        delay.process (io[0], io[1], n, dp);
+        delayWasOn = true;
+    }
+    else if (delayWasOn)
+    {
+        delay.reset();
+        delayWasOn = false;
+    }
+
     if (raw ("reverbOn") > 0.5f)
     {
         lev::Reverb::Params rp;
@@ -540,9 +743,16 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
         const float g = outGain.getNextValue();
         io[0][i] *= g;
         io[1][i] *= g;
-        peak = juce::jmax (peak, std::abs (io[0][i]));
+        peak = juce::jmax (peak, std::abs (io[0][i]), std::abs (io[1][i]));
+    }
+    if (tuning && tunerMute.load())   // tune in silence
+    {
+        juce::FloatVectorOperations::clear (io[0], n);
+        juce::FloatVectorOperations::clear (io[1], n);
+        peak = 0.0f;
     }
     outputLevel = juce::jmax (peak, outputLevel.load() * 0.9f);
+    meterOut = juce::jmax (peak, meterOut.load() * meterDecay);
 }
 
 //==============================================================================
@@ -564,16 +774,110 @@ void LeviathanProcessor::setCurrentProgram (int index)
         return;
 
     currentProgram = index;
-    static const juce::StringArray keep { "input", "output", "os", "bypass" };
-
-    for (auto* param : getParameters())
-        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            if (! keep.contains (rp->getParameterID()))
-                rp->setValueNotifyingHost (rp->getDefaultValue());
+    currentUserPreset.clear();
+    resetToneParameters();
 
     for (auto& [id, value] : presets()[(size_t) index].values)
         if (auto* rp = apvts.getParameter (id))
             rp->setValueNotifyingHost (rp->convertTo0to1 (value));
+    ++presetStamp;
+}
+
+void LeviathanProcessor::resetToneParameters()
+{
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (! isGlobalParam (rp->getParameterID()))
+                rp->setValueNotifyingHost (rp->getDefaultValue());
+}
+
+//==============================================================================
+juce::File LeviathanProcessor::getUserPresetDir()
+{
+    if (presetDirOverride != juce::File())
+        return presetDirOverride;
+   #if JUCE_MAC
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Library/Audio/Presets/Leviathan Audio/Leviathan");
+   #else
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("Leviathan/Presets");
+   #endif
+}
+
+void LeviathanProcessor::setUserPresetDir (const juce::File& dir) { presetDirOverride = dir; }
+
+juce::StringArray LeviathanProcessor::getUserPresetNames()
+{
+    juce::StringArray names;
+    for (const auto& f : getUserPresetDir().findChildFiles (juce::File::findFiles, false, "*.levpreset"))
+        names.add (f.getFileNameWithoutExtension());
+    names.sortNatural();
+    return names;
+}
+
+static juce::File userPresetFile (const juce::String& name)
+{
+    return LeviathanProcessor::getUserPresetDir().getChildFile (juce::File::createLegalFileName (name.trim()) + ".levpreset");
+}
+
+bool LeviathanProcessor::saveUserPreset (const juce::String& name)
+{
+    const auto file = userPresetFile (name);
+    if (file.getFileNameWithoutExtension().isEmpty() || ! file.getParentDirectory().createDirectory().wasOk())
+        return false;
+
+    juce::XmlElement xml ("LeviathanPreset");
+    xml.setAttribute ("version", 1);
+    for (auto* param : getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (! isGlobalParam (rp->getParameterID()))
+            {
+                auto* e = xml.createNewChildElement ("PARAM");
+                e->setAttribute ("id", rp->getParameterID());
+                e->setAttribute ("value", (double) rp->convertFrom0to1 (rp->getValue()));
+            }
+    xml.setAttribute ("irA", userIR[0].getFullPathName());
+    xml.setAttribute ("irB", userIR[1].getFullPathName());
+
+    if (! xml.writeTo (file))
+        return false;
+    currentUserPreset = file.getFileNameWithoutExtension();
+    ++presetStamp;
+    return true;
+}
+
+bool LeviathanProcessor::loadUserPreset (const juce::String& name)
+{
+    const auto xml = juce::parseXML (userPresetFile (name));
+    if (xml == nullptr || ! xml->hasTagName ("LeviathanPreset"))
+        return false;
+
+    resetToneParameters();   // anything the file predates falls back to its default
+    for (auto* e : xml->getChildWithTagNameIterator ("PARAM"))
+    {
+        const auto id = e->getStringAttribute ("id");
+        if (auto* rp = apvts.getParameter (id))
+            if (! isGlobalParam (id))
+                rp->setValueNotifyingHost (rp->convertTo0to1 ((float) e->getDoubleAttribute ("value")));
+    }
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        const auto path = xml->getStringAttribute (slot == 0 ? "irA" : "irB");
+        setUserIR (slot, path.isNotEmpty() ? juce::File (path) : juce::File());
+    }
+    currentUserPreset = userPresetFile (name).getFileNameWithoutExtension();
+    ++presetStamp;
+    return true;
+}
+
+bool LeviathanProcessor::deleteUserPreset (const juce::String& name)
+{
+    const auto file = userPresetFile (name);
+    if (! file.existsAsFile() || ! file.deleteFile())
+        return false;
+    if (currentUserPreset == file.getFileNameWithoutExtension())
+        currentUserPreset.clear();
+    ++presetStamp;
+    return true;
 }
 
 void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
@@ -582,6 +886,7 @@ void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("irA", userIR[0].getFullPathName(), nullptr);
     state.setProperty ("irB", userIR[1].getFullPathName(), nullptr);
     state.setProperty ("program", currentProgram, nullptr);
+    state.setProperty ("userPreset", currentUserPreset, nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
 }
@@ -596,6 +901,8 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
 
         apvts.replaceState (state);
         currentProgram = juce::jlimit (0, getNumPrograms() - 1, (int) state.getProperty ("program", 0));
+        currentUserPreset = state.getProperty ("userPreset").toString();
+        ++presetStamp;
         for (int slot = 0; slot < 2; ++slot)
         {
             const auto path = state.getProperty (slot == 0 ? "irA" : "irB").toString();

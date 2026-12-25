@@ -11,12 +11,15 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h, float pos, float startAngle,
                            float endAngle, juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
+    juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+    void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
+                           juce::Slider::SliderStyle, juce::Slider&) override;
 
     float glow = 0.4f;   // brightness of the knob pentagrams, 0..1
 };
 
 //==============================================================================
-// The amp itself, drawn at a fixed 1000 x 520 design size and scaled by the editor.
+// The amp itself, drawn at a fixed 1000 x 560 design size and scaled by the editor.
 class AmpPanel final : public juce::Component,
                        private juce::Timer
 {
@@ -25,22 +28,30 @@ public:
     ~AmpPanel() override;
 
     void paint (juce::Graphics&) override;
-    void showView (int index) { setView ((View) juce::jlimit (0, 2, index)); }   // 0 amp front, 1 rear, 2 pedals
+    void showView (int index) { setView ((View) juce::jlimit (0, 3, index)); }   // 0 amp front, 1 rear, 2 and 3 pedals
+    void showTuner (bool);
+    void refreshNow() { timerCallback(); }   // what the 30 Hz timer does; for headless rendering
     void setArtScale (float pixelsPerDesignUnit);
     void setFullScreenShown (bool);
     std::function<void()> onFullScreen;
 
-    static constexpr int designW = 1000, designH = 520;
+    static constexpr int designW = 1000, designH = 560;
 
 private:
     using APVTS = juce::AudioProcessorValueTreeState;
-    enum View { front, back, pedals, always };
+    enum View { front, back, pedals, pedals2, always };   // pedals: in front of the amp; pedals2: after it
 
     struct Labelled { juce::Component* comp; juce::String text; View view; bool below; };
 
     juce::Slider& addKnob (const char* id, const juce::String& label, View, int x, int y, int size, bool below = false);
     juce::ToggleButton& addSwitch (const char* id, const juce::String& label, View, int x, int y, bool below = false);
     juce::ComboBox& addCombo (const char* id, View, int x, int y, int w);
+    void addFader (const juce::String& id, View, int x, int y, int w, int h);
+    void rebuildPresetMenu();
+    void presetChosen();
+    void promptSavePreset();
+    void drawMeters (juce::Graphics&) const;
+    void drawReductionMeter (juce::Graphics&, int pedal, float gain) const;
     void setView (View);
     void timerCallback() override;
     void chooseIR (int slot);
@@ -70,7 +81,18 @@ private:
     std::vector<Labelled> labelled;
 
     juce::ComboBox presetBox;
-    std::array<juce::TextButton, 3> viewButtons;
+    juce::StringArray userPresets;       // as listed in the preset menu
+    int presetStamp = -1;
+    std::array<juce::TextButton, 4> viewButtons;
+    std::array<juce::TextButton, 3> channelButtons;
+    juce::TextButton saveButton, tunerButton;
+    std::unique_ptr<juce::Component> tunerDisplay;
+    float meterIn = 0.0f, meterOut = 0.0f;   // smoothed, linear
+    juce::uint32 lastBlocks = 0;
+    int idleTicks = 100;                     // timer ticks since the processor last ran
+    bool audioRunning = false;               // false: the host has stopped calling us, so the meters rest
+    int clipIn = 0, clipOut = 0, pitchMisses = 0;   // timer ticks left / since
+    float centsSm = 0.0f;
     std::array<juce::TextButton, 2> irButtons;
     std::unique_ptr<juce::FileChooser> chooser;
 
@@ -88,6 +110,7 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     void showView (int index) { panel.showView (index); }
+    void refreshNow() { panel.refreshNow(); }
 
     void toggleFullScreen();
     bool isFilling() const { return filling; }

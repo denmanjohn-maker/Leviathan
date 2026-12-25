@@ -91,6 +91,7 @@ struct AmpParams
     float bias = 0.5f, sag = 0.3f, feedback = 0.5f, snarl = 0.3f;   // all 0..1
     bool mod = false, powerAmp = true;
     int tube = 0;   // 0 = 6L6, 1 = EL34, 2 = KT88
+    int channel = 2;   // 0 = clean, 1 = crunch, 2 = lead
 };
 
 // Asymmetric triode-style transfer curve: soft grid-conduction limit on top,
@@ -104,7 +105,8 @@ inline float triode (float x, float bias)
 inline float softplus (float x) { return x > 12.0f ? x : std::log1p (std::exp (x)); }
 
 //==============================================================================
-// One mono amplifier: 4 cascaded gain stages -> tone stack -> push-pull power amp.
+// One mono amplifier: preamp (three channels sharing the valves: clean uses two gentle stages, crunch three,
+// lead all four cascaded) -> tone stack -> push-pull power amp.
 // Runs at the oversampled rate; call update() once per block and process() per sample.
 class AmpCore
 {
@@ -131,14 +133,35 @@ public:
 
         // Preamp coupling / Miller filters. "Mod" loosens the low end and darkens the top.
         inHp.setCutoff (fs, 55.0f);
-        c1.setCutoff (fs, p.mod ? 65.0f : 130.0f);
         c2.setCutoff (fs, 40.0f);
         c3.setCutoff (fs, 30.0f);
-        l2.setCutoff (fs, p.mod ? 6200.0f : 8500.0f);
-        l4.setCutoff (fs, p.mod ? 9000.0f : 11500.0f);
         snarlEq.peak (fs, 1600.0f, 0.8f, 10.0f * p.snarl);
 
-        gainTarget = dbToGain (-46.0f + 46.0f * std::pow (p.gain, 0.8f));
+        const float taper = std::pow (p.gain, 0.8f);
+        switch (p.channel)
+        {
+            case 0:  // clean: full lows, open top, the gain control only reaches break-up at the end of its travel
+                c1.setCutoff (fs, p.mod ? 25.0f : 40.0f);
+                l2.setCutoff (fs, p.mod ? 9000.0f : 14000.0f);
+                l4.setCutoff (fs, 16000.0f);
+                gainTarget = dbToGain (-22.0f + 28.0f * taper);
+                channelTrim = 1.75f;
+                break;
+            case 1:  // crunch
+                c1.setCutoff (fs, p.mod ? 55.0f : 95.0f);
+                l2.setCutoff (fs, p.mod ? 7000.0f : 9500.0f);
+                l4.setCutoff (fs, p.mod ? 10000.0f : 12500.0f);
+                gainTarget = dbToGain (-34.0f + 34.0f * taper);
+                channelTrim = 1.2f;
+                break;
+            default: // lead
+                c1.setCutoff (fs, p.mod ? 65.0f : 130.0f);
+                l2.setCutoff (fs, p.mod ? 6200.0f : 8500.0f);
+                l4.setCutoff (fs, p.mod ? 9000.0f : 11500.0f);
+                gainTarget = dbToGain (-46.0f + 46.0f * taper);
+                channelTrim = 1.0f;
+                break;
+        }
         masterTarget = 4.0f * p.master * p.master;
         if (gainSm < 0.0f) { gainSm = gainTarget; masterSm = masterTarget; }
 
@@ -185,13 +208,32 @@ public:
 
         // --- Preamp
         x = inHp.hp (x);
-        x = c1.hp (triode (x * 12.0f, 0.15f));
-        x = l2.lp (c2.hp (triode (x * gainSm * 30.0f, -0.2f)));
-        x = snarlEq.process (x);
-        x = c3.hp (-triode (x * 5.0f, 0.1f));
-        if (prm.mod)
-            x = std::tanh (x * 1.8f) * 0.8f;   // extra clipping stage
-        x = l4.lp (triode (x * 3.0f, -0.05f));
+        if (prm.channel == 0)
+        {
+            x = c1.hp (triode (x * 1.2f, 0.1f));
+            x = l2.lp (c2.hp (triode (x * gainSm * 2.5f, -0.1f)));
+            x = l4.lp (snarlEq.process (x)) * 2.6f;
+        }
+        else if (prm.channel == 1)
+        {
+            x = c1.hp (triode (x * 5.0f, 0.15f));
+            x = l2.lp (c2.hp (triode (x * gainSm * 9.0f, -0.2f)));
+            x = snarlEq.process (x);
+            x = c3.hp (-triode (x * 1.5f, 0.1f));
+            if (prm.mod)
+                x = std::tanh (x * 1.5f) * 0.85f;
+            x = l4.lp (x);
+        }
+        else
+        {
+            x = c1.hp (triode (x * 12.0f, 0.15f));
+            x = l2.lp (c2.hp (triode (x * gainSm * 30.0f, -0.2f)));
+            x = snarlEq.process (x);
+            x = c3.hp (-triode (x * 5.0f, 0.1f));
+            if (prm.mod)
+                x = std::tanh (x * 1.8f) * 0.8f;   // extra clipping stage
+            x = l4.lp (triode (x * 3.0f, -0.05f));
+        }
         gateSm += (gate - gateSm) * gateSmooth;
         x *= gateSm;
 
@@ -199,7 +241,7 @@ public:
         x = trebleEq.process (midEq.process (bassEq.process (x))) * 0.5f;
 
         if (! prm.powerAmp)
-            return x;
+            return x * channelTrim;
 
         // --- Power amp
         x = presEq.process (depthEq.process (x * masterSm));
@@ -215,7 +257,7 @@ public:
         sagEnv += (a - sagEnv) * (a > sagEnv ? sagAtt : sagRel);
 
         y = tubeEq2.process (tubeEq1.process (y));
-        return xfLp.process (xfHp.hp (y));                // output transformer
+        return xfLp.process (xfHp.hp (y)) * channelTrim;  // output transformer, then the channel's volume
     }
 
 private:
@@ -225,6 +267,7 @@ private:
     Biquad snarlEq, bassEq, midEq, trebleEq, presEq, depthEq, tubeEq1, tubeEq2, xfLp;
     float gainTarget = 1.0f, masterTarget = 1.0f, gainSm = -1.0f, masterSm = -1.0f, smooth = 1.0f;
     float powerDrive = 1.0f, crossover = 0.0f, headroom = 1.0f, knee = 2.0f;
+    float channelTrim = 1.0f;   // linear make-up after the power amp, so the cleaner channels are not far quieter
     float sagEnv = 0.0f, sagAtt = 1.0f, sagRel = 1.0f, gateSm = 1.0f, gateSmooth = 1.0f;
 };
 

@@ -1,0 +1,562 @@
+// Leviathan utilities and second pedal row: compressor, graphic EQ, chorus, delay, transposer and the tuner's
+// pitch detector. Header-only; everything on the audio path is allocation-free at process time.
+#pragma once
+
+#include "Dsp.h"
+#include <vector>
+
+namespace lev
+{
+inline int nextPow2 (int n) { int p = 1; while (p < n) p <<= 1; return p; }
+
+// Four-point Hermite read from a power-of-two ring buffer, `delay` samples behind `writePos` (delay >= 2).
+inline float readRing (const std::vector<float>& buf, int writePos, float delay)
+{
+    const int mask = (int) buf.size() - 1;
+    const float pos = (float) writePos - delay;
+    const float fl = std::floor (pos);
+    const float t = pos - fl;
+    const int i = (int) fl;
+    const float xm = buf[(size_t) ((i - 1) & mask)], x0 = buf[(size_t) (i & mask)];
+    const float x1 = buf[(size_t) ((i + 1) & mask)], x2 = buf[(size_t) ((i + 2) & mask)];
+    const float c1 = 0.5f * (x1 - xm), c2 = xm - 2.5f * x0 + 2.0f * x1 - 0.5f * x2, c3 = 0.5f * (x2 - xm) + 1.5f * (x0 - x1);
+    return ((c3 * t + c2) * t + c1) * t + x0;
+}
+
+//==============================================================================
+// Compressor pedal in front of the amp: soft-knee 4:1 with automatic make-up and a dry blend, for
+// sustaining leads and evening out clean parts.
+class Compressor
+{
+public:
+    struct Params
+    {
+        float sustain = 0.5f;   // 0..1: threshold -14 .. -48 dB
+        float attack = 0.4f;    // 0..1: 0.5 .. 50 ms
+        float level = 0.5f;     // 0..1: -12 .. +12 dB
+        float blend = 1.0f;     // 0 = dry, 1 = fully compressed
+    };
+
+    void prepare (float sampleRate) { fs = sampleRate; reduction = 0.0f; }
+
+    static float attackMs (float v) { return 0.5f * std::pow (100.0f, v); }
+
+    // Returns the lowest gain applied in the block (for the meter).
+    float process (float* x, int n, const Params& p)
+    {
+        const float thresh = -14.0f - 34.0f * p.sustain, slope = 0.75f, knee = 8.0f;   // 4:1
+        const float makeup = dbToGain (-thresh * slope * 0.55f), out = dbToGain ((p.level - 0.5f) * 24.0f);
+        const float att = 1.0f - std::exp (-1.0f / (attackMs (p.attack) * 0.001f * fs));
+        const float rel = 1.0f - std::exp (-1.0f / (0.12f * fs));
+        float deepest = 0.0f;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float over = 20.0f * std::log10 (std::abs (x[i]) + 1.0e-9f) - thresh;
+            float want = 0.0f;
+            if (over >= knee * 0.5f)       want = over * slope;
+            else if (over > -knee * 0.5f)  want = slope * (over + knee * 0.5f) * (over + knee * 0.5f) / (2.0f * knee);
+
+            reduction += (want - reduction) * (want > reduction ? att : rel);
+            deepest = juce::jmax (deepest, reduction);
+            const float wet = x[i] * dbToGain (-reduction) * makeup;
+            x[i] = (x[i] + p.blend * (wet - x[i])) * out;
+        }
+        return dbToGain (-deepest);
+    }
+
+private:
+    float fs = 48000.0f, reduction = 0.0f;   // dB
+};
+
+//==============================================================================
+// Nine-band octave graphic equaliser, +/-12 dB a band, placed after the power amp.
+class GraphicEq
+{
+public:
+    static constexpr int numBands = 9;
+    static float bandHz (int i)
+    {
+        static const float hz[numBands] = { 62.5f, 125.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f, 16000.0f };
+        return hz[juce::jlimit (0, numBands - 1, i)];
+    }
+
+    void prepare (float sampleRate)
+    {
+        fs = sampleRate;
+        for (auto& b : bands) b.reset();
+    }
+
+    void update (const float* gainsDb, float levelDb)
+    {
+        for (int i = 0; i < numBands; ++i)
+            bands[(size_t) i].peak (fs, bandHz (i), 1.4f, gainsDb[i]);
+        level = dbToGain (levelDb);
+    }
+
+    float process (float x)
+    {
+        for (auto& b : bands) x = b.process (x);
+        return x * level;
+    }
+
+private:
+    std::array<Biquad, numBands> bands;
+    float fs = 48000.0f, level = 1.0f;
+};
+
+//==============================================================================
+// Stereo chorus after the cabinet. Classic: one swept voice a side, a quarter cycle apart.
+// Tri: three voices a side at thirds of a cycle, for a thicker, steadier ensemble.
+class Chorus
+{
+public:
+    enum Mode { classic, tri };
+
+    struct Params
+    {
+        int mode = classic;
+        float rateHz = 0.8f, depth = 0.5f, mix = 0.5f, tone = 0.6f;
+    };
+
+    static float rateFromUnit (float v) { return 0.1f * std::pow (80.0f, v); }
+
+    void prepare (float sampleRate)
+    {
+        fs = sampleRate;
+        for (size_t c = 0; c < 2; ++c)
+        {
+            buf[c].assign ((size_t) nextPow2 ((int) (fs * 0.05f) + 16), 0.0f);
+            lp[c].reset();
+        }
+        w = 0; phase = 0.0f; mixSm = 0.0f;
+    }
+
+    void reset()
+    {
+        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        for (auto& f : lp) f.reset();
+    }
+
+    void process (float* left, float* right, int n, const Params& p)
+    {
+        const int voices = p.mode == tri ? 3 : 1;
+        const float base = (p.mode == tri ? 0.012f : 0.008f) * fs, sweep = p.depth * (p.mode == tri ? 0.003f : 0.004f) * fs;
+        const float inc = 2.0f * kPi * p.rateHz / fs, norm = 1.0f / std::sqrt ((float) voices);
+        const float mixStep = 1.0f - std::exp (-1.0f / (0.03f * fs));
+        const int mask = (int) buf[0].size() - 1;
+        for (auto& f : lp) f.setCutoff (fs, 1500.0f * std::pow (9.0f, p.tone));
+        float* io[2] = { left, right };
+
+        for (int s = 0; s < n; ++s)
+        {
+            mixSm += (p.mix - mixSm) * mixStep;
+            for (size_t c = 0; c < 2; ++c)
+            {
+                const float in = io[c][s];
+                buf[c][(size_t) w] = in;
+                float wet = 0.0f;
+                for (int v = 0; v < voices; ++v)
+                    wet += readRing (buf[c], w, base + sweep * std::sin (phase + (float) v * 2.0943951f + (float) c * 1.5707963f));
+                wet = lp[c].lp (wet * norm);
+                io[c][s] = in * (1.0f - 0.29f * mixSm) + wet * 0.71f * mixSm;   // mix 1 = equal dry and wet
+            }
+            w = (w + 1) & mask;
+            phase += inc;
+            if (phase > 2.0f * kPi) phase -= 2.0f * kPi;
+        }
+    }
+
+private:
+    std::array<std::vector<float>, 2> buf;
+    std::array<OnePole, 2> lp;
+    float fs = 48000.0f, phase = 0.0f, mixSm = 0.0f;
+    int w = 0;
+};
+
+//==============================================================================
+// Stereo delay after the cabinet. Digital: clean repeats. Tape: darker, saturating repeats with slow wow.
+// Ping Pong: repeats alternate left and right. The repeats are high-passed so they stay out of the low end.
+class Delay
+{
+public:
+    enum Mode { digital, tape, pingPong };
+
+    struct Params
+    {
+        int mode = digital;
+        float timeMs = 350.0f, feedback = 0.35f, mix = 0.25f, tone = 0.5f;
+    };
+
+    static constexpr float maxSeconds = 2.0f;
+    static float timeFromUnit (float v) { return 20.0f * std::pow (75.0f, v); }   // 20 ms .. 1.5 s
+
+    // Note length in beats for the sync choices after "Free": 1/4, dotted 1/8, 1/8, 1/8 triplet, 1/16.
+    static float syncBeats (int choice)
+    {
+        static const float beats[] = { 1.0f, 0.75f, 0.5f, 1.0f / 3.0f, 0.25f };
+        return beats[juce::jlimit (0, 4, choice - 1)];
+    }
+
+    void prepare (float sampleRate)
+    {
+        fs = sampleRate;
+        for (size_t c = 0; c < 2; ++c)
+        {
+            buf[c].assign ((size_t) nextPow2 ((int) (fs * (maxSeconds + 0.1f))), 0.0f);
+            lp[c].reset(); hp[c].reset();
+        }
+        w = 0; current = -1.0f; lfo = 0.0f; mixSm = 0.0f;
+    }
+
+    void reset()
+    {
+        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        for (auto& f : lp) f.reset();
+        for (auto& f : hp) f.reset();
+        current = -1.0f;
+    }
+
+    void process (float* left, float* right, int n, const Params& p)
+    {
+        const bool isTape = p.mode == tape;
+        const float target = juce::jlimit (16.0f, maxSeconds * fs, p.timeMs * 0.001f * fs);
+        if (current < 0.0f) current = target;
+        const float glide = 1.0f - std::exp (-1.0f / (0.08f * fs));   // time changes bend the pitch, as on tape
+        const float fb = juce::jlimit (0.0f, 0.95f, p.feedback), fbHalf = std::sqrt (fb);
+        const float mixStep = 1.0f - std::exp (-1.0f / (0.03f * fs));
+        const float lfoInc = 2.0f * kPi * 0.6f / fs;
+        const int mask = (int) buf[0].size() - 1;
+        for (size_t c = 0; c < 2; ++c)
+        {
+            lp[c].setCutoff (fs, 800.0f * std::pow (15.0f, p.tone) * (isTape ? 0.6f : 1.0f));
+            hp[c].setCutoff (fs, isTape ? 160.0f : 110.0f);
+        }
+
+        for (int s = 0; s < n; ++s)
+        {
+            mixSm += (p.mix - mixSm) * mixStep;
+            current += (target - current) * glide;
+            float d = current;
+            if (isTape)
+            {
+                d += juce::jmin (0.0012f * current, 0.0006f * fs) * std::sin (lfo);
+                lfo += lfoInc;
+                if (lfo > 2.0f * kPi) lfo -= 2.0f * kPi;
+            }
+            d = juce::jmax (4.0f, d);
+
+            float out[2];
+            for (size_t c = 0; c < 2; ++c)
+            {
+                out[c] = hp[c].hp (lp[c].lp (readRing (buf[c], w, d)));
+                if (isTape)
+                    out[c] = std::tanh (out[c] * 1.3f) * 0.77f;
+            }
+
+            const float inL = left[s], inR = right[s];
+            if (p.mode == pingPong)
+            {
+                buf[0][(size_t) w] = 0.5f * (inL + inR) + fbHalf * out[1];
+                buf[1][(size_t) w] = fbHalf * out[0];
+            }
+            else
+            {
+                buf[0][(size_t) w] = inL + fb * out[0];
+                buf[1][(size_t) w] = inR + fb * out[1];
+            }
+            w = (w + 1) & mask;
+
+            left[s] = inL + mixSm * out[0];
+            right[s] = inR + mixSm * out[1];
+        }
+    }
+
+private:
+    std::array<std::vector<float>, 2> buf;
+    std::array<OnePole, 2> lp, hp;
+    float fs = 48000.0f, current = -1.0f, lfo = 0.0f, mixSm = 0.0f;
+    int w = 0;
+};
+
+//==============================================================================
+// Transpose: shifts the guitar by whole semitones so a lower (or higher) tuning can be tried without
+// retuning. A delay line is read faster or slower than it is written; whenever the read point runs out of
+// room it jumps by a stretch chosen to line the waveform up with itself, and the jump is crossfaded.
+// Adds a varying 3-30 ms of delay while it is shifting; at 0 semitones it is a straight wire.
+class Transposer
+{
+public:
+    void prepare (float sampleRate)
+    {
+        fs = sampleRate;
+        buf.assign ((size_t) nextPow2 ((int) (fs * 0.25f)), 0.0f);
+        mask = (int) buf.size() - 1;
+        fadeLen = juce::jmax (16, (int) (0.006f * fs));
+        corrLen = juce::jmax (32, (int) (0.010f * fs));
+        span = 0.028f * fs;
+        minJump = 0.0035f * fs;
+        scratch.assign ((size_t) span / 2 + 4, 0.0f);
+        w = 0; fadeLeft = 0;
+        stale = true;
+        setSemitones (semitones);
+        delay = floorDelay();
+    }
+
+    void setSemitones (int s)
+    {
+        if (s != semitones || stale)
+        {
+            stale = false;
+            semitones = s;
+            step = 1.0f - std::pow (2.0f, (float) s / 12.0f);   // growth of the read delay per sample
+            delay = juce::jlimit (floorDelay(), floorDelay() + span, delay);
+        }
+    }
+
+    float process (float x)
+    {
+        buf[(size_t) w] = x;
+        if (semitones == 0)
+        {
+            w = (w + 1) & mask;
+            return x;
+        }
+
+        float y = readRing (buf, w, delay);
+        if (fadeLeft > 0)
+        {
+            const float t = (float) fadeLeft / (float) fadeLen;   // weight of the tap being left
+            const float f = t * t * (3.0f - 2.0f * t);
+            y += f * (readRing (buf, w, oldDelay) - y);
+            oldDelay += step;
+            --fadeLeft;
+        }
+        delay += step;
+
+        if (fadeLeft == 0)
+        {
+            if (step > 0.0f && delay > floorDelay() + span)   jump (-1);   // shifting down: skip forward
+            else if (step < 0.0f && delay < floorDelay())     jump (+1);   // shifting up: fall back
+        }
+
+        w = (w + 1) & mask;
+        return y;
+    }
+
+private:
+    // Shifting up, the tap being faded out keeps closing on the write head, so it needs the fade's length in hand.
+    float floorDelay() const { return step < 0.0f ? (float) fadeLen * juce::jmin (1.0f, -step) + 4.0f : 0.002f * fs + 4.0f; }
+
+    float mismatch (int base, int lag, int stride) const
+    {
+        float e = 0.0f;
+        for (int k = 0; k < corrLen; k += stride)
+        {
+            const float d = buf[(size_t) ((base - k) & mask)] - buf[(size_t) ((base - lag - k) & mask)];
+            e += d * d;
+        }
+        return e;
+    }
+
+    // dir -1: move the read point `lag` samples later (less delay); dir +1: `lag` samples earlier.
+    void jump (int dir)
+    {
+        const int base = w - (int) delay;                               // where the read point is now
+        const int room = (int) span - 2, lo = (int) minJump;
+        if (room <= lo + 4) return;
+
+        // Coarse search for the lags at which the waveform repeats, then keep the longest good one.
+        float best = 1.0e30f;
+        const int count = juce::jmin ((int) scratch.size(), (room - lo) / 2 + 1);
+        for (int i = 0; i < count; ++i)
+        {
+            const int lag = lo + 2 * i;
+            scratch[(size_t) i] = dir < 0 ? mismatch (base + lag, lag, 4) : mismatch (base, lag, 4);
+            best = juce::jmin (best, scratch[(size_t) i]);
+        }
+        int pick = lo;
+        for (int i = count - 1; i >= 0; --i)
+            if (scratch[(size_t) i] <= best * 1.2f + 1.0e-9f) { pick = lo + 2 * i; break; }
+
+        float fine = 1.0e30f;
+        int lag = pick;
+        for (int c = juce::jmax (lo, pick - 2); c <= juce::jmin (room, pick + 2); ++c)
+        {
+            const float e = dir < 0 ? mismatch (base + c, c, 1) : mismatch (base, c, 1);
+            if (e < fine) { fine = e; lag = c; }
+        }
+
+        oldDelay = delay;
+        delay += (float) (dir * lag);
+        fadeLeft = fadeLen;
+    }
+
+    std::vector<float> buf, scratch;
+    float fs = 48000.0f, step = 0.0f, delay = 100.0f, oldDelay = 100.0f, span = 1344.0f, minJump = 168.0f;
+    int semitones = 0, mask = 0, w = 0, fadeLen = 288, corrLen = 480, fadeLeft = 0;
+    bool stale = true;   // the sample rate changed: work the step and limits out again
+};
+
+//==============================================================================
+// Tuner. The audio thread feeds a band-limited, decimated copy of the dry guitar into a small FIFO;
+// the editor pulls it and runs a McLeod (normalised square difference) pitch detector on the last 170 ms.
+struct PitchResult
+{
+    bool valid = false;
+    float hz = 0.0f, clarity = 0.0f;
+
+    // Nearest equal-tempered note (MIDI number) and the offset from it in cents, for A4 = refHz.
+    int note (float refHz = 440.0f) const { return juce::roundToInt (69.0f + 12.0f * std::log2 (hz / refHz)); }
+    float cents (float refHz = 440.0f) const { return 100.0f * (69.0f + 12.0f * std::log2 (hz / refHz) - (float) note (refHz)); }
+};
+
+class PitchDetector
+{
+public:
+    static constexpr int window = 2048;
+
+    void prepare (float sampleRate)
+    {
+        rate = sampleRate;
+        maxLag = juce::jmin (window / 2, (int) (rate / 27.0f));   // down to A0
+        minLag = juce::jmax (2, (int) (rate / 1500.0f));
+        nsdf.assign ((size_t) maxLag + 2, 0.0f);
+    }
+
+    PitchResult analyse (const float* x)
+    {
+        PitchResult r;
+        double energy = 0.0;
+        for (int i = 0; i < window; ++i) energy += (double) x[i] * x[i];
+        if (energy / window < 1.0e-7)   // below about -70 dB: nothing to tune
+            return r;
+
+        double m = 2.0 * energy;
+        for (int tau = 0; tau <= maxLag; ++tau)
+        {
+            if (tau > 0)
+                m -= (double) x[tau - 1] * x[tau - 1] + (double) x[window - tau] * x[window - tau];
+            double acf = 0.0;
+            for (int i = 0; i < window - tau; ++i) acf += (double) x[i] * x[i + tau];
+            nsdf[(size_t) tau] = m > 1.0e-12 ? (float) (2.0 * acf / m) : 0.0f;
+        }
+
+        // The highest point of each positive lobe after the first zero crossing; take the first that comes
+        // close to the best, so a strong harmonic does not win over the fundamental.
+        int tau = 1;
+        while (tau < maxLag && nsdf[(size_t) tau] > 0.0f) ++tau;
+        float bestPeak = 0.0f;
+        int peaks[64], numPeaks = 0;
+        while (tau < maxLag && numPeaks < 64)
+        {
+            while (tau < maxLag && nsdf[(size_t) tau] <= 0.0f) ++tau;
+            int top = tau;
+            while (tau < maxLag && nsdf[(size_t) tau] > 0.0f)
+            {
+                if (nsdf[(size_t) tau] > nsdf[(size_t) top]) top = tau;
+                ++tau;
+            }
+            if (top >= minLag && top < maxLag && nsdf[(size_t) top] > 0.0f)
+            {
+                peaks[numPeaks++] = top;
+                bestPeak = juce::jmax (bestPeak, nsdf[(size_t) top]);
+            }
+        }
+        if (numPeaks == 0 || bestPeak < 0.6f)
+            return r;
+
+        for (int i = 0; i < numPeaks; ++i)
+        {
+            const int t = peaks[i];
+            if (nsdf[(size_t) t] < 0.93f * bestPeak)
+                continue;
+            const float a = nsdf[(size_t) t - 1], b = nsdf[(size_t) t], c = nsdf[(size_t) t + 1];
+            const float denom = a - 2.0f * b + c;
+            const float shift = std::abs (denom) > 1.0e-9f ? 0.5f * (a - c) / denom : 0.0f;
+            r.valid = true;
+            r.hz = rate / ((float) t + juce::jlimit (-1.0f, 1.0f, shift));
+            r.clarity = b;
+            break;
+        }
+        return r;
+    }
+
+private:
+    float rate = 12000.0f;
+    int maxLag = 400, minLag = 8;
+    std::vector<float> nsdf;
+};
+
+class Tuner
+{
+public:
+    void prepare (double sampleRate)
+    {
+        const juce::SpinLock::ScopedLockType sl (lock);
+        factor = juce::jmax (1, juce::roundToInt (sampleRate / 12000.0));
+        rate = (float) sampleRate / (float) factor;
+        for (auto& f : aa) { f.reset(); f.lowpass ((float) sampleRate, 1800.0f); }
+        phase = 0;
+        fifo.reset();
+        detector.prepare (rate);
+        std::fill (history.begin(), history.end(), 0.0f);
+        fresh = 0;
+    }
+
+    // Audio thread.
+    void push (const float* x, int n)
+    {
+        const juce::SpinLock::ScopedTryLockType sl (lock);
+        if (! sl.isLocked())
+            return;
+        for (int i = 0; i < n; ++i)
+        {
+            const float v = aa[1].process (aa[0].process (x[i]));
+            if (++phase >= factor)
+            {
+                phase = 0;
+                const auto scope = fifo.write (1);
+                if (scope.blockSize1 > 0)
+                    ring[(size_t) scope.startIndex1] = v;
+            }
+        }
+    }
+
+    // Message thread: returns true when there was enough new audio for a fresh reading.
+    bool poll (PitchResult& result)
+    {
+        const juce::SpinLock::ScopedLockType sl (lock);
+        int ready = fifo.getNumReady();
+        while (ready > 0)
+        {
+            const int take = juce::jmin (ready, PitchDetector::window);
+            std::copy (history.begin() + take, history.end(), history.begin());
+            const auto scope = fifo.read (take);
+            auto dest = history.end() - take;
+            dest = std::copy (ring.begin() + scope.startIndex1, ring.begin() + scope.startIndex1 + scope.blockSize1, dest);
+            std::copy (ring.begin() + scope.startIndex2, ring.begin() + scope.startIndex2 + scope.blockSize2, dest);
+            fresh += take;
+            ready -= take;
+        }
+        if (fresh < 256)
+            return false;
+        fresh = 0;
+        result = detector.analyse (history.data());
+        return true;
+    }
+
+    // Offline use (tests): feed audio and analyse the latest window.
+    PitchResult analyseNow() { PitchResult r; fresh = 256; poll (r); return r; }
+
+private:
+    juce::SpinLock lock;
+    std::array<Biquad, 2> aa;
+    int factor = 4, phase = 0, fresh = 0;
+    float rate = 12000.0f;
+    juce::AbstractFifo fifo { 8192 };
+    std::array<float, 8192> ring {};
+    std::array<float, PitchDetector::window> history {};
+    PitchDetector detector;
+};
+} // namespace lev

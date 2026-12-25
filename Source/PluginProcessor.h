@@ -4,6 +4,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "Dsp.h"
 #include "Effects.h"
+#include "Extras.h"
 
 class LeviathanProcessor final : public juce::AudioProcessor,
                                  private juce::Timer
@@ -34,6 +35,17 @@ public:
     void changeProgramName (int, const juce::String&) override {}
     juce::String getProgramGenre (int) const;   // section heading for the preset menu; empty for none
 
+    // User presets: one XML file each in the preset folder. Global settings (input, output, oversampling,
+    // transpose, standby) are neither stored in nor changed by a preset.
+    static juce::File getUserPresetDir();
+    static void setUserPresetDir (const juce::File&);          // for tests
+    static juce::StringArray getUserPresetNames();
+    bool saveUserPreset (const juce::String& name);
+    bool loadUserPreset (const juce::String& name);
+    bool deleteUserPreset (const juce::String& name);
+    juce::String getCurrentUserPreset() const { return currentUserPreset; }   // empty while a factory preset is current
+    int getPresetStamp() const { return presetStamp.load(); }                  // changes whenever the menu should refresh
+
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
@@ -45,16 +57,28 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> outputLevel { 0.0f };     // drives the glow in the UI
     std::atomic<float> gateReduction { 1.0f };   // suppressor gain, 1 = open, for its meter
+    std::atomic<float> compReduction { 1.0f };   // compressor gain, for its meter
+    std::atomic<float> inputLevel { 0.0f };      // peak after the input control, for the meters
+    std::atomic<float> meterOut { 0.0f };        // peak at the output
+    std::atomic<juce::uint32> audioBlocks { 0 }; // counts processBlock calls, so the UI can tell when audio has stopped
+
+    // Tuner: while on, the editor polls `tuner` for the pitch of the dry guitar.
+    std::atomic<bool> tunerOn { false }, tunerMute { true };
+    lev::Tuner tuner;
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void timerCallback() override;
     void loadCab (int slot);
+    void resetToneParameters();
     void processChunk (float* const* io, int numCh, int n);
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::AudioParameterBool* bypassParam = nullptr;
     int currentProgram = 0;
+    juce::String currentUserPreset;
+    std::atomic<int> presetStamp { 0 };
+    std::atomic<float> hostBpm { 120.0f };
 
     double sampleRate = 48000.0;
     int maxBlock = 512;
@@ -64,6 +88,12 @@ private:
     std::array<lev::Phaser, 2> phaserPre, phaserPost;   // before the amp (oversampled) / after the cabinet
     lev::Reverb reverb;
     bool reverbWasOn = false;
+    std::array<lev::Transposer, 2> transposers;
+    std::array<lev::Compressor, 2> compressors;
+    std::array<lev::GraphicEq, 2> graphicEqs;
+    lev::Chorus chorus;
+    lev::Delay delay;
+    bool chorusWasOn = false, delayWasOn = false;
     std::array<lev::AmpCore, 2> cores;
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;   // 2x, 4x, 8x
     int activeFactorIndex = -1;   // 0 = off, 1..3 = oversamplers[i-1]
