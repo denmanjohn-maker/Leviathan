@@ -60,6 +60,8 @@ public:
     void showView (int index) { setView ((View) juce::jlimit (0, numViews - 1, index)); }   // 0 amp front, 1 rear, 2 cabinets, 3 and 4 pedals
     static constexpr int numViews = 5;
     void showTuner (bool);
+    bool tunerShown() const;
+    juce::String tunerReading() const;          // what the tuner shows, in words ("A2, 4 cents flat"); empty while it shows no note
     void showAbout (int page);                  // 0 about, 1 the license, 2 credits and third-party licenses; -1 closes it
     int aboutPage() const;                      // -1 while it is closed
     static juce::String legalText (int page);   // what pages 1 and 2 show: texts built into the plug-in
@@ -70,6 +72,12 @@ public:
     juce::String getTooltip() override { return tipFor (*this); }
     void setArtScale (float pixelsPerDesignUnit);
     int getArtRenderCount() const { return artRenders; }   // how many times a page's artwork has been drawn
+    static juce::String calibrationNote (LeviathanProcessor::Calibration, bool audioRunning, const juce::String& inputNow);
+
+    // The curves on the cabinet page, as last drawn: 0 cabinet A, 1 cabinet B, 2 what leaves the cabinet section.
+    static constexpr int cabGraphPoints = 150;
+    static float cabGraphHz (int point) { return CabGraph::hz (point); }
+    float cabGraphDb (int curve, int point) const { return cabGraph.db[(size_t) curve][(size_t) point]; }
     void setFullScreenShown (bool);
     std::function<void()> onFullScreen;
 
@@ -82,7 +90,7 @@ private:
     // Response curves of the cabinet page: each cabinet as miked, and what leaves the cabinet section.
     struct CabGraph
     {
-        static constexpr int points = 150;
+        static constexpr int points = cabGraphPoints;
         static float hz (int i) { return 20.0f * std::pow (1000.0f, (float) i / (float) (points - 1)); }   // 20 Hz .. 20 kHz
 
         std::array<std::array<std::complex<float>, points>, 2> response {};   // at the level the convolver plays it

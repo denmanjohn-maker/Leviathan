@@ -6,7 +6,9 @@
 // Usage: LeviathanSmokeTest [output-dir-for-ui-screenshots]
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <chrono>
 #include <iostream>
+#include <thread>
 
 namespace
 {
@@ -25,7 +27,6 @@ Stats run (juce::AudioProcessor& p, bool silent, double fs = 48000.0, int block 
 {
     p.setRateAndBufferSizeDetails (fs, block);
     p.prepareToPlay (fs, block);
-    juce::Thread::sleep (150);   // let the cabinet IRs load on their background thread
 
     juce::AudioBuffer<float> buf (2, block);
     juce::MidiBuffer midi;
@@ -169,7 +170,6 @@ PresetLevel presetLevel (juce::AudioProcessor& p, int program)
     p.setCurrentProgram (program);
     p.setRateAndBufferSizeDetails (fs, block);
     p.prepareToPlay (fs, block);
-    juce::Thread::sleep (150);   // the cabinets load on another thread
 
     juce::AudioBuffer<float> buf (2, block);
     juce::MidiBuffer midi;
@@ -237,6 +237,23 @@ void setParam (juce::AudioProcessor& p, const char* id, float real)
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
     auto* param = proc.apvts.getParameter (id);
     param->setValueNotifyingHost (param->convertTo0to1 (real));
+}
+
+// Plays a signal (the same on both inputs) through the plug-in a block at a time and returns the left output.
+std::vector<float> playThrough (juce::AudioProcessor& p, const std::vector<float>& in, int block = 512)
+{
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    out.reserve (in.size());
+    for (size_t pos = 0; pos + (size_t) block <= in.size(); pos += (size_t) block)
+    {
+        buf.copyFrom (0, 0, in.data() + pos, block);
+        buf.copyFrom (1, 0, in.data() + pos, block);
+        p.processBlock (buf, midi);
+        out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+    }
+    return out;
 }
 
 //==============================================================================
@@ -707,6 +724,59 @@ void tunerTests()
     std::vector<float> silence (24000, 0.0f);
     tuner.push (silence.data(), 24000);
     check (! tuner.analyseNow().valid, "tuner: reads a pitch from silence");
+
+    // Reading the tuner never keeps the audio thread out: every block is taken while another thread works out
+    // pitches as fast as it can. (A dropped block would splice the note together with a piece missing.)
+    {
+        lev::Tuner busy;
+        busy.prepare (48000.0);
+        std::atomic<bool> stop { false };
+        std::atomic<int> readings { 0 };
+        std::thread reader ([&]
+        {
+            lev::PitchResult r;
+            while (! stop.load())
+                if (busy.poll (r))
+                    ++readings;
+        });
+        int refused = 0, sample = 0;
+        float x[256];
+        for (int b = 0; b < 600; ++b)   // 3.2 s of a low A in 256-sample blocks, a millisecond apart
+        {
+            for (auto& v : x)
+                v = stringTone (110.0, sample++, 48000.0);
+            refused += busy.push (x, 256) ? 0 : 1;
+            if (b % 4 == 3)
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        stop = true;
+        reader.join();
+        check (refused == 0, "tuner: " + juce::String (refused) + " of 600 blocks were turned away while the pitch was being read");
+        check (readings.load() > 20, "tuner: only " + juce::String (readings.load()) + " readings came of 3.2 s of playing");
+        for (int b = 0; b < 40; ++b)   // and it still reads right
+        {
+            for (auto& v : x)
+                v = stringTone (110.0, sample++, 48000.0);
+            busy.push (x, 256);
+        }
+        const auto r = busy.analyseNow();
+        check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 110.0f)) < 2.0f, "tuner: reads " + juce::String (r.hz, 2) + " Hz for 110 after being read from another thread");
+    }
+
+    // A second input is averaged in, so the guitar is heard on whichever one it is plugged into.
+    {
+        std::vector<float> guitar (24000), nothing (24000, 0.0f);
+        for (size_t i = 0; i < guitar.size(); ++i)
+            guitar[i] = stringTone (146.83, (int) i, 48000.0);
+        for (int side = 0; side < 2; ++side)
+        {
+            lev::Tuner two;
+            two.prepare (48000.0);
+            two.push (side == 0 ? guitar.data() : nothing.data(), side == 0 ? nothing.data() : guitar.data(), 24000);
+            const auto r = two.analyseNow();
+            check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 146.83f)) < 2.0f, juce::String ("tuner: does not hear the ") + (side == 0 ? "left" : "right") + " of two inputs");
+        }
+    }
 }
 
 void transposeTests()
@@ -747,6 +817,32 @@ void transposeTests()
             check (r.valid && std::abs (error) < 8.0f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: pitch off by " + juce::String (error, 1) + " cents");
             check (purity > 0.8f, "transpose " + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz: splices audible (" + juce::String (purity, 2) + ")");
         }
+
+    // Shifting up, the tap being faded out must never run past the write head into audio from a ring ago. A plucked
+    // note (it dies away, so the shortest splice wins) follows a loud marker: any stale read lets the marker through.
+    for (float rate : { 44100.0f, 48000.0f, 96000.0f })
+        for (int semis : { 9, 10, 11, 12 })
+            for (double hz : { 196.0, 246.94, 261.63 })
+            {
+                lev::Transposer up;
+                up.prepare (rate);
+                up.setSemitones (semis);
+                const int ring = lev::nextPow2 ((int) (rate * 0.25f));
+                for (int i = 0; i < ring; ++i)
+                    up.process (1.0f);
+                float worst = 0.0f;
+                for (int i = 0; i < ring - 64; ++i)
+                {
+                    const float note = 0.05f * std::exp (-3.0f * (float) i / rate)
+                                       * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / (double) rate);
+                    const float y = up.process (note);
+                    if (i > (int) (0.06f * rate))   // by now every honest read lies inside the note
+                        worst = juce::jmax (worst, std::abs (y));
+                }
+                check (worst < 0.08f, "transpose +" + juce::String (semis) + " at " + juce::String (juce::roundToInt (hz)) + " Hz, "
+                                      + juce::String (juce::roundToInt (rate)) + " Hz rate: reads audio from a quarter of a second ago (peak "
+                                      + juce::String (worst, 3) + " where the note is under 0.05)");
+            }
 
     lev::Transposer tr;
     tr.prepare (fs);
@@ -827,7 +923,8 @@ void programOrderTests (juce::AudioProcessor& p)
 }
 
 //==============================================================================
-// The cabinet generator of 0.1.0, kept as it was: the default mic setup must reproduce it sample for sample.
+// The cabinet generator of 0.1.0, as it was but for the precision of lev::Biquad: the default mic setup must
+// reproduce it sample for sample.
 juce::AudioBuffer<float> releasedCabIR (int index, double sampleRate)
 {
     const auto& v = lev::cabVoicings()[(size_t) index];
@@ -1241,7 +1338,6 @@ void calibrationTests (juce::AudioProcessor& p)
     p.setCurrentProgram (0);
     p.setRateAndBufferSizeDetails (48000.0, 256);
     p.prepareToPlay (48000.0, 256);
-    juce::Thread::sleep (150);
 
     juce::AudioBuffer<float> buf (2, 256);
     juce::MidiBuffer midi;
@@ -1260,6 +1356,7 @@ void calibrationTests (juce::AudioProcessor& p)
         }
     };
     auto input = [&proc] { return proc.apvts.getRawParameterValue ("input")->load(); };
+    using Cal = LeviathanProcessor::Calibration;
     auto calibrate = [&] (float left, float right)
     {
         proc.beginInputCalibration();
@@ -1268,7 +1365,7 @@ void calibrationTests (juce::AudioProcessor& p)
     };
 
     setParam (p, "input", 0.0f);
-    check (calibrate (0.05f, 0.05f) && std::abs (input() - 14.0f) < 0.06f,
+    check (calibrate (0.05f, 0.05f) == Cal::done && std::abs (input() - 14.0f) < 0.06f,
            "calibration: a guitar peaking at -26 dBFS sets INPUT to " + juce::String (input(), 2) + " dB, not +14");
     check (! proc.isCalibrating(), "calibration: still listening after it finished");
     playTone (0.05f, 0.05f, 60);
@@ -1276,31 +1373,56 @@ void calibrationTests (juce::AudioProcessor& p)
            "calibration: after it the input meter peaks at " + juce::String (db (proc.inputLevel.load()), 1) + " dBFS, not -12");
 
     setParam (p, "input", -10.0f);   // where INPUT stood makes no difference
-    check (calibrate (0.05f, 0.05f) && std::abs (input() - 14.0f) < 0.06f, "calibration: the old INPUT setting leaks into the new one");
-    check (calibrate (0.5f, 0.5f) && std::abs (input() + 6.0f) < 0.06f, "calibration: a hot guitar is not turned down to -12 dBFS");
-    check (calibrate (0.05f, 0.0f) && std::abs (input() - 20.0f) < 0.06f,   // mono amp: the two inputs are averaged
+    check (calibrate (0.05f, 0.05f) == Cal::done && std::abs (input() - 14.0f) < 0.06f, "calibration: the old INPUT setting leaks into the new one");
+    check (calibrate (0.5f, 0.5f) == Cal::done && std::abs (input() + 6.0f) < 0.06f, "calibration: a hot guitar is not turned down to -12 dBFS");
+    check (calibrate (0.05f, 0.0f) == Cal::done && std::abs (input() - 20.0f) < 0.06f,   // mono amp: the two inputs are averaged
            "calibration: one-sided input sets INPUT to " + juce::String (input(), 2) + " dB, not +20");
     setParam (p, "routing", 1.0f);   // stereo: an amp a side, so the louder side counts
-    check (calibrate (0.05f, 0.0f) && std::abs (input() - 14.0f) < 0.06f, "calibration: stereo routing does not go by the louder side");
+    check (calibrate (0.05f, 0.0f) == Cal::done && std::abs (input() - 14.0f) < 0.06f, "calibration: stereo routing does not go by the louder side");
     setParam (p, "routing", 0.0f);
-    check (calibrate (0.0045f, 0.0045f) && std::abs (input() - 24.0f) < 0.01f, "calibration: a very quiet guitar does not stop at +24 dB");
-    check (calibrate (1.0f, 1.0f) && std::abs (input() + 12.0f) < 0.06f && proc.calibrationPeakDb() > -0.3f,
-           "calibration: a full-scale input is not reported as such");
+
+    // Out of reach: INPUT goes as far as it can and the outcome says that this was not enough.
+    check (calibrate (0.0045f, 0.0045f) == Cal::tooQuiet && std::abs (input() - 24.0f) < 0.01f,
+           "calibration: a guitar at -47 dBFS, 11 dB out of reach, is reported as set (INPUT " + juce::String (input(), 1) + " dB)");
+    check (calibrate (0.0165f, 0.0165f) == Cal::done && std::abs (input() - 23.65f) < 0.06f, "calibration: a quiet guitar still within reach is not simply set");
+
+    // Clipping shows on the inputs themselves: a full-scale guitar on one side is only -6 dBFS once the two are
+    // averaged for the amp, and must still be reported.
+    check (calibrate (1.0f, 1.0f) == Cal::clipping && std::abs (input() + 12.0f) < 0.06f, "calibration: a full-scale input is not reported as such");
+    check (calibrate (1.0f, 0.0f) == Cal::clipping && std::abs (input() + 6.0f) < 0.06f,
+           "calibration: a full-scale guitar on the left input alone is not reported as clipping");
+    check (std::abs (proc.calibrationPeakDb() + 6.02f) < 0.05f && proc.calibrationInputPeakDb() > -0.01f,
+           "calibration: heard " + juce::String (proc.calibrationPeakDb(), 2) + " dBFS as the amp gets it and "
+           + juce::String (proc.calibrationInputPeakDb(), 2) + " dBFS on the inputs, not -6.02 and 0");
+    check (calibrate (0.9f, 0.0f) == Cal::done, "calibration: an input a decibel under full scale is called clipping");
 
     setParam (p, "input", 3.0f);
-    check (! calibrate (0.0f, 0.0f) && std::abs (input() - 3.0f) < 0.01f, "calibration: silence changed INPUT");
-    check (! calibrate (0.002f, 0.002f) && std::abs (input() - 3.0f) < 0.01f, "calibration: hum at -54 dBFS was taken for playing");
-    check (! proc.finishInputCalibration() && std::abs (input() - 3.0f) < 0.01f, "calibration: finishing without starting did something");
+    check (calibrate (0.0f, 0.0f) == Cal::noSignal && std::abs (input() - 3.0f) < 0.01f, "calibration: silence changed INPUT");
+    check (calibrate (0.002f, 0.002f) == Cal::noSignal && std::abs (input() - 3.0f) < 0.01f, "calibration: hum at -54 dBFS was taken for playing");
+    check (proc.finishInputCalibration() == Cal::noSignal && std::abs (input() - 3.0f) < 0.01f, "calibration: finishing without starting did something");
     proc.beginInputCalibration();
     playTone (0.05f, 0.05f, 20);
     proc.cancelInputCalibration();
-    check (! proc.finishInputCalibration() && std::abs (input() - 3.0f) < 0.01f, "calibration: calling it off still set INPUT");
+    check (proc.finishInputCalibration() == Cal::noSignal && std::abs (input() - 3.0f) < 0.01f, "calibration: calling it off still set INPUT");
 
     setParam (p, "bypass", 1.0f);   // it hears the guitar on standby too
-    check (calibrate (0.1f, 0.1f) && std::abs (input() - 8.0f) < 0.06f, "calibration: does not work on standby");
-    check (calibrate (0.1f, 0.0f) && std::abs (input() - 14.0f) < 0.06f, "calibration: on standby the inputs are not averaged as the amp would");
+    check (calibrate (0.1f, 0.1f) == Cal::done && std::abs (input() - 8.0f) < 0.06f, "calibration: does not work on standby");
+    check (calibrate (0.1f, 0.0f) == Cal::done && std::abs (input() - 14.0f) < 0.06f, "calibration: on standby the inputs are not averaged as the amp would");
+    setParam (p, "routing", 1.0f);
+    check (calibrate (0.05f, 0.1f) == Cal::done && std::abs (input() - 8.0f) < 0.06f, "calibration: on standby stereo routing does not go by the louder side");
+    check (calibrate (0.0f, 1.0f) == Cal::clipping, "calibration: on standby a full-scale right input is not reported as clipping");
+    setParam (p, "routing", 0.0f);
     setParam (p, "bypass", 0.0f);
     setParam (p, "input", 0.0f);
+
+    // What the player is told.
+    const auto told = [] (Cal outcome, bool running) { return AmpPanel::calibrationNote (outcome, running, "+24.0 dB"); };
+    check (told (Cal::done, true) == "INPUT SET TO +24.0 dB", "calibration: a finished calibration reads \"" + told (Cal::done, true) + "\"");
+    check (told (Cal::tooQuiet, true).contains ("TOO QUIET") && told (Cal::tooQuiet, true).contains ("INTERFACE UP") && ! told (Cal::tooQuiet, true).contains ("SET TO"),
+           "calibration: out of reach reads \"" + told (Cal::tooQuiet, true) + "\"");
+    check (told (Cal::clipping, true).contains ("CLIPPING") && told (Cal::clipping, true).contains ("INTERFACE DOWN"),
+           "calibration: clipping reads \"" + told (Cal::clipping, true) + "\"");
+    check (told (Cal::noSignal, true).startsWith ("NO SIGNAL") && told (Cal::noSignal, false).startsWith ("NO AUDIO"), "calibration: no signal reads wrongly");
 }
 
 // A host that reports a tempo, as a DAW does.
@@ -1318,12 +1440,11 @@ struct FixedTempoHost final : juce::AudioPlayHead
 };
 
 // Plays one short note through the plug-in and returns the time from it to its loudest repeat, in milliseconds.
-float echoMs (juce::AudioProcessor& p)
+float echoMs (juce::AudioProcessor& p, double seconds = 1.4)
 {
     const double fs = 48000.0;
-    const int block = 512, total = (int) (1.4 * fs);
+    const int block = 512, total = (int) (seconds * fs);
     p.prepareToPlay (fs, block);
-    juce::Thread::sleep (150);   // the cabinets load on another thread
     juce::AudioBuffer<float> buf (2, block);
     juce::MidiBuffer midi;
     std::vector<float> out;
@@ -1482,6 +1603,12 @@ void tempoTests (juce::AudioProcessor& p)
     proc.tapTempo (20000.0);
     proc.tapTempo (20250.0);
     check (juce::exactlyEqual (proc.getTempo(), 150.0f), "the plug-in's tempo overrides the host's");
+
+    // The slowest tempo a host can give is followed too: a quarter note at 20 BPM is three seconds.
+    FixedTempoHost slowHost (20.0);
+    p.setPlayHead (&slowHost);
+    const float slowest = echoMs (p, 3.7);
+    check (std::abs (slowest - 3000.0f) < 12.0f, "quarter-note delay at a host's 20 BPM repeats after " + juce::String (slowest, 0) + " ms, not 3000");
     p.setPlayHead (nullptr);
     run (p, false, 48000.0, 512, 0.1);
     check (! proc.tempoFromHost() && juce::exactlyEqual (proc.getTempo(), 240.0f), "without a host tempo the plug-in's own is not used");
@@ -1581,8 +1708,573 @@ void userPresetTests (juce::AudioProcessor& p)
     }
     check (! proc.loadUserPreset ("no such preset"), "user preset: loaded a missing file");
     check (proc.deleteUserPreset (name) && LeviathanProcessor::getUserPresetNames().isEmpty(), "user preset: delete failed");
+
+    // A preset is found by the name it is listed under, also one this plug-in would have spelled differently
+    // (a file put in the folder by hand): "Riff #2" must not be taken for "Riff 2".
+    const auto channel = [&proc] { return (int) proc.apvts.getRawParameterValue ("channel")->load(); };
+    setParam (p, "channel", 1.0f);
+    check (proc.saveUserPreset ("Riff 2"), "user preset: saving Riff 2 failed");
+    setParam (p, "channel", 2.0f);
+    check (proc.saveUserPreset ("Riff by hand"), "user preset: saving a second preset failed");
+    check (dir.getChildFile ("Riff by hand.levpreset").moveFileTo (dir.getChildFile ("Riff #2.levpreset")), "user preset: could not rename the test file");
+    check (LeviathanProcessor::getUserPresetNames().contains ("Riff #2") && LeviathanProcessor::getUserPresetNames().contains ("Riff 2"),
+           "user preset: a file named by hand is not listed under its name");
+    setParam (p, "channel", 0.0f);
+    check (proc.loadUserPreset ("Riff #2") && channel() == 2, "user preset: choosing Riff #2 loaded another preset");
+    check (proc.getCurrentUserPreset() == "Riff #2", "user preset: Riff #2 is current as " + proc.getCurrentUserPreset());
+    check (proc.loadUserPreset ("Riff 2") && channel() == 1, "user preset: Riff 2 did not load");
+    check (proc.deleteUserPreset ("Riff #2"), "user preset: deleting Riff #2 failed");
+    check (dir.getChildFile ("Riff 2.levpreset").existsAsFile() && ! dir.getChildFile ("Riff #2.levpreset").existsAsFile(),
+           "user preset: deleting Riff #2 removed another preset");
+    check (proc.deleteUserPreset ("Riff 2") && LeviathanProcessor::getUserPresetNames().isEmpty(), "user preset: deleting Riff 2 failed");
+
+    // A name with nothing in it that can go into a file name is turned down, not saved as a file that cannot be loaded.
+    for (auto* unusable : { "???", "  ", "", "/:*", "..." })
+        check (! proc.saveUserPreset (unusable), "user preset: saved under the unusable name '" + juce::String (unusable) + "'");
+    check (dir.findChildFiles (juce::File::findFiles, false, "*").isEmpty(), "user preset: an unusable name left a file behind");
     setParam (p, "transpose", 12.0f);
     dir.deleteRecursively();
+}
+
+// A fresh plug-in with nothing but the amp and cabinet A in the way.
+std::unique_ptr<juce::AudioProcessor> freshAmp (bool offline, float micPosition, double fs, int block, bool irBypass = false)
+{
+    std::unique_ptr<juce::AudioProcessor> q (createPluginFilter());
+    q->setRateAndBufferSizeDetails (fs, block);
+    q->setNonRealtime (offline);
+    setParam (*q, "gateOn", 0.0f);
+    setParam (*q, "cabMix", 0.0f);
+    setParam (*q, "micPosA", micPosition);
+    setParam (*q, "irBypass", irBypass ? 1.0f : 0.0f);
+    q->prepareToPlay (fs, block);
+    return q;
+}
+
+// The loudest sample, in dBFS, that the plug-in puts out over some seconds with nothing coming in.
+float idlePeakDb (juce::AudioProcessor& p, double seconds, int block = 256)
+{
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    float peak = 0.0f;
+    for (int b = 0; b < (int) (seconds * p.getSampleRate() / block); ++b)
+    {
+        buf.clear();
+        p.processBlock (buf, midi);
+        peak = juce::jmax (peak, buf.getMagnitude (0, block));
+    }
+    return db (peak);
+}
+
+// With nothing played, nothing comes out, from the first sample on. Left as prepare() leaves them, the valve
+// stages start a long way from their operating point: 0.1.0 put out a thump of about -6 dBFS whenever audio
+// started, which a long reverb then held for seconds.
+void startupTests()
+{
+    const float osRate = 192000.0f;
+
+    // The amp by itself: every channel and power tube, Mod on and off, the suppressor open and shut.
+    {
+        float loudest = 0.0f, moving = 0.0f, unsettled = 0.0f;
+        for (int channel = 0; channel < 3; ++channel)
+            for (int tube = 0; tube < 3; ++tube)
+                for (int mod = 0; mod < 2; ++mod)
+                    for (int power = 0; power < 2; ++power)
+                        for (float gate : { 0.0f, 1.0f })
+                        {
+                            lev::AmpParams p;
+                            p.channel = channel;  p.tube = tube;  p.mod = mod == 1;  p.powerAmp = power == 1;
+                            p.gain = 0.9f;  p.bass = 0.9f;  p.master = 0.9f;  p.depth = 0.9f;  p.bias = 0.2f;  p.sag = 0.9f;
+
+                            lev::AmpCore core, cold;
+                            core.prepare (osRate);
+                            core.update (p);
+                            core.settle (0.0f, gate);
+                            core.update (p);
+                            cold.prepare (osRate);
+                            cold.update (p);
+
+                            float lo = 1.0e9f, hi = -1.0e9f;
+                            for (int i = 0; i < 19200; ++i)
+                            {
+                                const float y = core.process (0.0f, gate);
+                                lo = juce::jmin (lo, y);
+                                hi = juce::jmax (hi, y);
+                                unsettled = juce::jmax (unsettled, std::abs (cold.process (0.0f, gate)));
+                            }
+                            // Without the power amp, the last valve of the Lead channel leaves its bias on the
+                            // output while the suppressor is open: steady, but not nothing.
+                            if (power == 1)
+                                loudest = juce::jmax (loudest, std::abs (lo), std::abs (hi));
+                            moving = juce::jmax (moving, hi - lo);
+                        }
+        check (loudest < 1.0e-6f, "the amp brought to rest is not silent: " + juce::String (db (loudest), 1) + " dBFS");
+        check (moving < 1.0e-6f, "the amp brought to rest still moves: " + juce::String (db (moving), 1) + " dBFS");
+        check (unsettled > 0.1f, "the amp is at rest even without settling (" + juce::String (db (unsettled), 1)
+                                 + " dBFS): this test no longer shows that settling works");
+    }
+
+    // The amp behind a pedal that leaves something at rest: the input capacitor takes that up too.
+    {
+        lev::AmpParams p;
+        lev::AmpCore core;
+        core.prepare (osRate);
+        core.update (p);
+        core.settle (0.01f, 1.0f);
+        core.update (p);
+        float loudest = 0.0f;
+        for (int i = 0; i < 19200; ++i)
+            loudest = juce::jmax (loudest, std::abs (core.process (0.01f, 1.0f)));
+        check (loudest < 1.0e-6f, "the amp does not come to rest behind a pedal with an offset: " + juce::String (db (loudest), 1) + " dBFS");
+    }
+
+    // The overdrive: every voice stays where settling leaves it, and only the Chainsaw leaves anything.
+    for (int voice = 0; voice < 4; ++voice)
+    {
+        lev::Overdrive::Params op;
+        op.voice = voice;  op.drive = 0.8f;  op.level = 0.8f;  op.boost = true;  op.low = true;
+        lev::Overdrive pedal;
+        pedal.prepare (osRate);
+        pedal.update (op);
+        const float rest = pedal.settle();
+        pedal.update (op);
+        float apart = 0.0f;
+        for (int i = 0; i < 19200; ++i)
+            apart = juce::jmax (apart, std::abs (pedal.process (0.0f) - rest));
+        check (apart < 1.0e-7f, "overdrive voice " + juce::String (voice) + " still moves after settling: " + juce::String (db (apart), 1) + " dBFS");
+        check (voice == lev::Overdrive::chainsaw ? std::abs (rest) > 0.0f && std::abs (rest) < 0.01f : juce::exactlyEqual (rest, 0.0f),
+               "overdrive voice " + juce::String (voice) + " rests at " + juce::String (rest, 6));
+    }
+
+    // The phaser behind such a pedal: settled, it hands the level on steadily; left alone it would swing first.
+    {
+        lev::Phaser::Params pp;
+        pp.stages = 8;  pp.feedback = 0.8f;  pp.mix = 1.0f;  pp.depth = 0.9f;  pp.rateHz = 0.5f;
+        const float in = 0.001f;
+        lev::Phaser settled, cold;
+        settled.prepare (osRate);
+        cold.prepare (osRate);
+        const float rest = settled.settle (in, pp);
+        float apart = 0.0f, swing = 0.0f;
+        for (int i = 0; i < 19200; ++i)
+        {
+            apart = juce::jmax (apart, std::abs (settled.process (in, pp) - rest));
+            swing = juce::jmax (swing, std::abs (cold.process (in, pp) - rest));
+        }
+        check (apart < 0.01f * in, "the phaser moves after settling: " + juce::String (apart / in, 4) + " of the level it was given");
+        check (swing > 0.5f * in, "the phaser is steady even without settling (" + juce::String (swing / in, 3)
+                                  + "): this test no longer shows that settling works");
+        lev::Phaser empty;
+        empty.prepare (osRate);
+        check (juce::exactlyEqual (empty.settle (0.0f, pp), 0.0f) && juce::exactlyEqual (empty.process (0.0f, pp), 0.0f),
+               "a phaser with nothing coming in does not stay silent");
+    }
+
+    // The low filters keep their footing at any rate the amp can run at. In single precision they hummed at
+    // rest once the Lead channel's bias passed through them (-66 dBFS at 4x of 48 kHz, -41 dBFS at 8x of
+    // 96 kHz), and at 8x of 192 kHz the output ran away. Here the amp is not settled first: it has to find its
+    // rest by itself and stay there, and come back to it after a note.
+    for (float rate : { 192000.0f, 768000.0f, 1536000.0f })
+    {
+        float late = 0.0f, afterNote = 0.0f;
+        bool finite = true;
+        for (int setting = 0; setting < 6; ++setting)
+        {
+            lev::AmpParams p;
+            p.tube = setting % 3;
+            p.bass = setting < 3 ? 1.0f : 0.1f;  p.depth = setting < 3 ? 1.0f : 0.3f;
+            p.master = 0.9f;  p.gain = 0.8f;  p.sag = setting % 2 == 0 ? 1.0f : 0.2f;  p.feedback = 0.2f * (float) setting;
+            lev::AmpCore core;
+            core.prepare (rate);
+            core.update (p);
+            const int second = (int) rate;
+            for (int i = 0; i < 4 * second; ++i)
+            {
+                const float y = core.process (0.0f, 1.0f);
+                finite = finite && std::isfinite (y);
+                if (i >= 3 * second) late = juce::jmax (late, std::abs (y));
+            }
+            for (int i = 0; i < 4 * second; ++i)                      // a low E for half a second, then nothing
+            {
+                const float x = i < second / 2 ? 0.3f * std::sin (2.0f * juce::MathConstants<float>::pi * 82.41f * (float) i / rate) : 0.0f;
+                const float y = core.process (x, 1.0f);
+                finite = finite && std::isfinite (y);
+                if (i >= 3 * second) afterNote = juce::jmax (afterNote, std::abs (y));
+            }
+        }
+        check (finite, "the amp's output is not finite at " + juce::String (rate / 1000.0f, 0) + " kHz");
+        check (late < 1.0e-7f, "the amp does not come to rest at " + juce::String (rate / 1000.0f, 0) + " kHz: "
+                               + juce::String (db (late), 1) + " dBFS three seconds after starting");
+        check (afterNote < 1.0e-7f, "the amp does not come back to rest at " + juce::String (rate / 1000.0f, 0) + " kHz: "
+                                    + juce::String (db (afterNote), 1) + " dBFS two and a half seconds after a note");
+    }
+
+    // The whole plug-in. Every factory preset, across the oversampling factors and sample rates.
+    std::unique_ptr<juce::AudioProcessor> q (createPluginFilter());
+    const auto start = [&q] (double fs)
+    {
+        q->setRateAndBufferSizeDetails (fs, 256);
+        q->prepareToPlay (fs, 256);
+    };
+    {
+        float worst = -200.0f;
+        juce::String where;
+        for (int program = 0; program < q->getNumPrograms(); ++program)
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                q->setCurrentProgram (program);
+                setParam (*q, "os", (float) ((program + 2 * pass) % 4));
+                setParam (*q, "gateOn", pass == 0 ? 1.0f : 0.0f);
+                start ((program + pass) % 3 == 0 ? 44100.0 : ((program + pass) % 3 == 1 ? 48000.0 : 96000.0));
+                const float peak = idlePeakDb (*q, 0.5);
+                if (peak > worst) { worst = peak; where = q->getProgramName (program) + (pass == 0 ? "" : ", suppressor off"); }
+            }
+        check (worst < -120.0f, "audio starts with a thump: " + juce::String (worst, 1) + " dBFS in " + where);
+    }
+
+    // Stereo routing runs two amps, IR BYPASS has no cabinet to soften anything, and the preamp by itself.
+    q->setCurrentProgram (0);
+    setParam (*q, "os", 2.0f);
+    setParam (*q, "gateOn", 1.0f);
+    for (auto* id : { "routing", "irBypass", "poweramp" })
+    {
+        q->setCurrentProgram (0);
+        setParam (*q, id, juce::String (id) == "poweramp" ? 0.0f : 1.0f);
+        start (48000.0);
+        const float peak = idlePeakDb (*q, 0.5);
+        check (peak < -120.0f, "audio starts with a thump with " + juce::String (id) + " switched: " + juce::String (peak, 1) + " dBFS");
+    }
+
+    // The Chainsaw in front of the amp leaves a trace at rest, and the phaser behind it hands that on.
+    for (int withPhaser = 0; withPhaser < 2; ++withPhaser)
+    {
+        q->setCurrentProgram (0);
+        setParam (*q, "gateOn", 0.0f);
+        setParam (*q, "punish", 1.0f);
+        setParam (*q, "odVoice", 2.0f);
+        setParam (*q, "odLevel", 1.0f);
+        setParam (*q, "boost", 1.0f);
+        setParam (*q, "phaserOn", (float) withPhaser);
+        setParam (*q, "phaserPos", 0.0f);
+        setParam (*q, "phaserFb", 0.9f);
+        start (48000.0);
+        const float peak = idlePeakDb (*q, 0.5);
+        check (peak < -100.0f, juce::String ("audio starts with a thump with the Chainsaw on") + (withPhaser == 1 ? " into the phaser: " : ": ")
+                               + juce::String (peak, 1) + " dBFS");
+    }
+
+    // Another oversampling factor while nothing is played sets the stages up again, and is as quiet.
+    q->setCurrentProgram (0);
+    start (48000.0);
+    idlePeakDb (*q, 0.2);
+    for (int os : { 3, 0, 1, 2 })
+    {
+        setParam (*q, "os", (float) os);
+        const float peak = idlePeakDb (*q, 0.3);
+        check (peak < -120.0f, "changing the oversampling to " + juce::String (1 << os) + "x thumps: " + juce::String (peak, 1) + " dBFS");
+    }
+
+    // A host that restores its session after prepareToPlay: the first block finds other settings and settles again.
+    {
+        std::unique_ptr<juce::AudioProcessor> saved (createPluginFilter());
+        saved->setCurrentProgram (23);   // Fade to Clean: another channel, tubes and pedals than Default
+        juce::MemoryBlock state;
+        saved->getStateInformation (state);
+        q->setCurrentProgram (0);
+        start (48000.0);
+        q->setStateInformation (state.getData(), (int) state.getSize());
+        const float peak = idlePeakDb (*q, 0.5);
+        check (peak < -120.0f, "a session restored after prepareToPlay starts with a thump: " + juce::String (peak, 1) + " dBFS");
+    }
+}
+
+// How the cabinets get into place: at once when the plug-in is prepared, and during an offline bounce exactly
+// where a setting changes in the audio.
+void cabinetLoadingTests()
+{
+    const double fs = 48000.0;
+    const int block = 512;
+    std::vector<float> x ((size_t) block * 96);
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] = stringTone (110.0, (int) i, fs);
+    const auto gap = [] (const std::vector<float>& a, const std::vector<float>& b, size_t from, size_t to)
+    {
+        float worst = 0.0f;
+        for (size_t i = from; i < juce::jmin (to, a.size(), b.size()); ++i)
+            worst = juce::jmax (worst, std::abs (a[i] - b[i]));
+        return worst;
+    };
+
+    // The cabinet is there for the very first block: a bounce may start straight after prepareToPlay.
+    {
+        // Whether the notes start at once or only after a pause (time enough for any loader thread) changes nothing.
+        const auto first = playThrough (*freshAmp (false, 0.3f, fs, block), x, block);
+        auto paused = freshAmp (false, 0.3f, fs, block);
+        juce::Thread::sleep (300);
+        const auto later = playThrough (*paused, x, block);
+        const float apart = gap (first, later, 0, x.size());
+        check (juce::exactlyEqual (apart, 0.0f), "what comes out after prepareToPlay depends on how long the host waits before playing: "
+                                                 + juce::String (apart, 4) + " apart");
+
+        // And it is the amp through the cabinet from the first sample on: the same notes with IR BYPASS on,
+        // convolved here with the cabinet's impulse response at the level the cabinet section plays it.
+        auto bare = freshAmp (false, 0.3f, fs, block, true);
+        auto& proc = dynamic_cast<LeviathanProcessor&> (*bare);
+        const auto value = [&proc] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
+        const auto ir = lev::makeCabIR ((int) value ("cabA"), fs, proc.micSetup (0));
+        double energy = 0.0;
+        for (int k = 0; k < ir.getNumSamples(); ++k)
+            energy += (double) ir.getSample (0, k) * ir.getSample (0, k);
+        const double level = 0.125 / std::sqrt (energy) * (double) lev::dbToGain ((value ("amplitude") - 0.5f) * 24.0f);
+        const auto dry = playThrough (*bare, x, block);
+
+        float worst = 0.0f, peak = 0.0f;
+        for (int n = 0; n < 8 * block; ++n)
+        {
+            double sum = 0.0;
+            for (int k = 0; k <= juce::jmin (n, ir.getNumSamples() - 1); ++k)
+                sum += (double) ir.getSample (0, k) * (double) dry[(size_t) (n - k)];
+            const float expected = (float) (sum * level);
+            worst = juce::jmax (worst, std::abs (first[(size_t) n] - expected));
+            peak = juce::jmax (peak, std::abs (expected));
+        }
+        check (peak > 0.01f && worst < 2.0e-4f * juce::jmax (1.0f, peak),
+               "the first blocks after prepareToPlay are not the amp through its cabinet: " + juce::String (worst, 4)
+               + " away from it, on a signal peaking at " + juce::String (peak, 3));
+    }
+
+    // Offline, a microphone moved part of the way through is heard from that block on, and 100 ms later the sound
+    // is the one a bounce made with that setting all along has.
+    {
+        const size_t at = (size_t) block * 40, settled = at + (size_t) (0.1 * fs) + (size_t) block;
+        const std::vector<float> before (x.begin(), x.begin() + (long) at), after (x.begin() + (long) at, x.end());
+        auto moved = freshAmp (true, 0.3f, fs, block);
+        auto s = playThrough (*moved, before, block);
+        setParam (*moved, "micPosA", 1.0f);
+        const auto rest = playThrough (*moved, after, block);
+        s.insert (s.end(), rest.begin(), rest.end());
+        const auto stays = playThrough (*freshAmp (true, 0.3f, fs, block), x, block);
+        const auto edge = playThrough (*freshAmp (true, 1.0f, fs, block), x, block);
+
+        check (gap (s, stays, 0, at) < 1.0e-6f, "offline: the sound changes before the microphone is moved");
+        check (gap (s, stays, at, at + (size_t) block) > 1.0e-3f, "offline: a microphone move is not heard in the block it is made in");
+        const float left = gap (s, edge, settled, x.size());
+        check (left < 1.0e-4f, "offline: 100 ms after a microphone move the sound is still " + juce::String (left, 4)
+                               + " away from that setting's own");
+
+        // The change is a crossfade: no step in the waveform bigger than the sound itself makes.
+        float usual = 0.0f, during = 0.0f;
+        for (size_t i = 1; i < s.size(); ++i)
+        {
+            const float step = std::abs (s[i] - s[i - 1]);
+            if (i >= at && i < settled) during = juce::jmax (during, step);
+            else usual = juce::jmax (usual, step);
+        }
+        check (during < 1.3f * usual, "offline: a microphone move clicks (a step of " + juce::String (during, 4) + " against " + juce::String (usual, 4) + ")");
+    }
+}
+
+// On standby the guitar passes straight through; the tuner still listens and its mute still holds.
+void standbyTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    p.setCurrentProgram (0);
+    setParam (p, "bypass", 1.0f);
+    check (run (p, false).rms > 0.01f, "standby does not pass the guitar through");
+    proc.tunerOn = true;
+    check (juce::exactlyEqual (run (p, false).peak, 0.0f), "on standby the tuner shows OUTPUT MUTED while the guitar plays through");
+    proc.tunerMute = false;
+    check (run (p, false).rms > 0.01f, "on standby the guitar does not pass with the tuner's mute off");
+    proc.tunerMute = true;
+    proc.tunerOn = false;
+    setParam (p, "bypass", 0.0f);
+
+    // The tuner hears the guitar on whichever input it is plugged into, whatever the routing, running or on standby.
+    for (int standby = 0; standby < 2; ++standby)
+        for (int routing = 0; routing < 3; ++routing)
+            for (int side = 0; side < 2; ++side)
+            {
+                setParam (p, "bypass", (float) standby);
+                setParam (p, "routing", (float) routing);
+                proc.tunerOn = true;
+                p.prepareToPlay (48000.0, 256);
+                juce::AudioBuffer<float> buf (2, 256);
+                juce::MidiBuffer midi;
+                for (int b = 0; b < 75; ++b)
+                {
+                    buf.clear();
+                    for (int i = 0; i < 256; ++i)
+                        buf.setSample (side, i, stringTone (110.0, b * 256 + i, 48000.0));
+                    p.processBlock (buf, midi);
+                }
+                const auto r = proc.tuner.analyseNow();
+                check (r.valid && std::abs (1200.0f * std::log2 (r.hz / 110.0f)) < 5.0f,
+                       juce::String ("the tuner does not hear a guitar on the ") + (side == 0 ? "left" : "right") + " input (routing "
+                       + juce::String (routing) + (standby ? ", standby)" : ")"));
+                proc.tunerOn = false;
+            }
+    setParam (p, "bypass", 0.0f);
+    setParam (p, "routing", 0.0f);
+}
+
+// Mono and mono-to-stereo hosts: what is measured is what goes in and what comes out.
+void layoutTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    const auto layout = [] (const juce::AudioChannelSet& in, const juce::AudioChannelSet& out)
+    {
+        juce::AudioProcessor::BusesLayout l;
+        l.inputBuses.add (in);
+        l.outputBuses.add (out);
+        return l;
+    };
+    const auto mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+    p.setCurrentProgram (0);
+
+    // Mono in, stereo out, on standby: the second channel of the buffer is not an input, and whatever the host
+    // left in it must not be taken for the guitar.
+    check (p.setBusesLayout (layout (mono, stereo)), "mono in, stereo out is not accepted");
+    p.prepareToPlay (48000.0, 256);
+    setParam (p, "bypass", 1.0f);
+    proc.beginInputCalibration();
+    {
+        juce::AudioBuffer<float> buf (2, 256);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 40; ++b)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                buf.setSample (0, i, 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (double) (b * 256 + i) / 48000.0));
+                buf.setSample (1, i, 1.0f);
+            }
+            p.processBlock (buf, midi);
+        }
+    }
+    check (std::abs (proc.calibrationPeakDb() + 20.0f) < 0.1f,
+           "calibration on standby with a mono input heard " + juce::String (proc.calibrationPeakDb(), 1) + " dBFS from a guitar at -20");
+    proc.cancelInputCalibration();
+    setParam (p, "bypass", 0.0f);
+
+    // Mono out: the output meter shows what leaves the plug-in, the two sides folded together.
+    check (p.setBusesLayout (layout (mono, mono)), "mono in, mono out is not accepted");
+    setParam (p, "routing", 2.0f);   // wide: the two sides differ inside
+    p.prepareToPlay (48000.0, 512);
+    {
+        juce::AudioBuffer<float> buf (1, 512);
+        juce::MidiBuffer midi;
+        float worst = 0.0f;
+        for (int b = 0; b < 60; ++b)
+        {
+            for (int i = 0; i < 512; ++i)
+                buf.setSample (0, i, stringTone (110.0, b * 512 + i, 48000.0));
+            proc.meterOut = 0.0f;
+            p.processBlock (buf, midi);
+            if (b >= 20)
+                worst = juce::jmax (worst, std::abs (proc.meterOut.load() - buf.getMagnitude (0, 0, 512)));
+        }
+        check (worst < 1.0e-6f, "with a mono output the output meter is " + juce::String (worst, 3) + " away from the peak that leaves the plug-in");
+    }
+    setParam (p, "routing", 0.0f);
+    check (p.setBusesLayout (layout (stereo, stereo)), "stereo in and out is not accepted");
+    p.prepareToPlay (48000.0, 512);
+}
+
+// The tail a host is told about covers what really rings on once the playing stops.
+void tailTests (juce::AudioProcessor& p)
+{
+    const double fs = 48000.0;
+    const int block = 512;
+
+    // The delay's own sum: the time, once more for every repeat it takes the feedback to lose 60 dB.
+    check (std::abs (lev::Delay::tailSeconds (lev::Delay::digital, 500.0f, 0.5f) - 0.5 * 11.0) < 1.0e-9, "delay tail: ten repeats at half feedback");
+    check (std::abs (lev::Delay::tailSeconds (lev::Delay::pingPong, 500.0f, 0.5f) - 0.5 * 21.0) < 1.0e-9, "delay tail: ping pong takes twice the repeats");
+    check (std::abs (lev::Delay::tailSeconds (lev::Delay::digital, 500.0f, 0.0f) - 0.5) < 1.0e-9, "delay tail: one repeat without feedback");
+    check (std::abs (lev::Delay::tailSeconds (lev::Delay::tape, 9000.0f, 2.0f) - 3.0 * 136.0) < 1.0e-6, "delay tail: time and feedback are held to what the delay can do");
+
+    // Seconds from the end of a half-second note until the output stays 60 dB under its level during the note.
+    const auto ringSeconds = [&] (double listenFor)
+    {
+        p.prepareToPlay (fs, block);
+        std::vector<float> in ((size_t) block * (size_t) ((0.5 + listenFor) * fs / block), 0.0f);
+        const auto noteEnd = (size_t) (0.5 * fs);
+        for (size_t i = 0; i < noteEnd; ++i)
+            in[i] = stringTone (330.0, (int) i, fs);
+        const auto out = playThrough (p, in, block);
+        const size_t frame = 2400;   // 50 ms
+        std::vector<double> level;
+        for (size_t i = 0; i + frame <= out.size(); i += frame)
+        {
+            double sum = 0.0;
+            for (size_t k = 0; k < frame; ++k)
+                sum += (double) out[i + k] * out[i + k];
+            level.push_back (std::sqrt (sum / (double) frame));
+        }
+        const double during = *std::max_element (level.begin(), level.begin() + (long) (noteEnd / frame));
+        size_t last = noteEnd / frame;
+        for (size_t f = last; f < level.size(); ++f)
+            if (level[f] > during * 0.001)
+                last = f + 1;
+        return (double) (last * frame - noteEnd) / fs;
+    };
+    const auto covered = [&] (const juce::String& what, double listenFor)
+    {
+        const double told = p.getTailLengthSeconds(), rings = ringSeconds (listenFor);
+        std::cout << "tail: " << what << " rings for " << juce::String (rings, 1) << " s, the host is told " << juce::String (told, 1) << " s" << std::endl;
+        check (told >= rings, what + " rings for " + juce::String (rings, 1) + " s but the host is told the tail is " + juce::String (told, 1) + " s");
+        return told;
+    };
+
+    p.setCurrentProgram (0);
+    for (auto* id : { "gateOn", "compOn", "punish", "phaserOn", "eqOn", "chorusOn", "delayOn", "reverbOn" })
+        setParam (p, id, 0.0f);
+    check (covered ("the amp alone", 2.0) < 1.0, "with nothing ringing the host is still told of a tail of a second or more");
+
+    setParam (p, "reverbOn", 1.0f);     setParam (p, "reverbMix", 1.0f);    setParam (p, "reverbPre", 1.0f);
+    const char* const rooms[] = { "room", "plate", "hall", "cathedral" };
+    for (int type = 0; type < 4; ++type)
+        for (float decay : { 0.0f, 1.0f })
+        {
+            setParam (p, "reverbType", (float) type);
+            setParam (p, "reverbDecay", decay);
+            const double nominal = (double) lev::Reverb::decaySeconds (type, decay);
+            covered (juce::String ("the ") + rooms[type] + " reverb at its " + (decay > 0.5f ? "longest" : "shortest"), nominal * 1.2 + 1.5);
+        }
+    setParam (p, "reverbOn", 0.0f);
+
+    setParam (p, "delayOn", 1.0f);      setParam (p, "delaySync", 0.0f);    setParam (p, "delayMix", 1.0f);
+    setParam (p, "delayTime", 0.585f);  setParam (p, "delayFb", 1.0f);      // 250 ms, as many repeats as it gives
+    const char* const modes[] = { "digital", "tape", "ping pong" };
+    for (int mode = 0; mode < 3; ++mode)
+        for (float tone : { 0.5f, 1.0f })
+        {
+            setParam (p, "delayMode", (float) mode);
+            setParam (p, "delayTone", tone);
+            covered (juce::String ("a quarter-second ") + modes[mode] + " delay at full feedback" + (tone > 0.75f ? ", bright" : ""), mode == 2 ? 72.0 : 36.0);
+        }
+    setParam (p, "delayFb", 0.35f);     setParam (p, "delayMode", 0.0f);    setParam (p, "delayTone", 0.5f);
+    const double usual = covered ("a quarter-second delay at its usual feedback", 6.0);
+    check (usual < 3.0, "a delay with a handful of repeats is given a tail of " + juce::String (usual, 1) + " s");
+    setParam (p, "delayOn", 0.0f);
+
+    // A long impulse response in a cabinet slot rings for its own length.
+    {
+        auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+        juce::AudioBuffer<float> ir (1, 72000);   // a click and, a second and a half later, its echo
+        ir.clear();
+        ir.setSample (0, 0, 0.5f);
+        ir.setSample (0, 71999, 0.5f);
+        const auto file = writeTestIR (ir, 48000.0);
+        proc.setUserIR (0, file);
+        setParam (p, "cabA", (float) LeviathanProcessor::userCabIndex());
+        proc.refreshNow();   // as the plug-in's timer does within a fifteenth of a second
+        const double told = covered ("a cabinet file a second and a half long", 4.0);
+        check (told > 1.5 && told < 2.0, "a 1.5 s cabinet file gives a tail of " + juce::String (told, 2) + " s");
+        setParam (p, "irBypass", 1.0f);
+        check (p.getTailLengthSeconds() < 0.5, "with IR BYPASS on the cabinet file still counts towards the tail");
+        proc.setUserIR (0, {});
+        file.deleteFile();
+    }
+    p.setCurrentProgram (0);
+    p.prepareToPlay (fs, block);
 }
 
 // Everything that can be checked by ear's stand-in: audio through the plug-in and its parts.
@@ -1675,6 +2367,11 @@ void audioChecks (juce::AudioProcessor& processor)
     transposeTests();
     userPresetTests (*p);
     cabinetTests (*p);
+    cabinetLoadingTests();
+    startupTests();
+    standbyTests (*p);
+    layoutTests (*p);
+    tailTests (*p);
     oldSessionTests (*p);
     tempoTests (*p);
     unitTests (*p);
@@ -1783,6 +2480,150 @@ void aboutTests (LeviathanEditor& editor)
 
 // The preset menu: every factory preset once, under the one heading of its genre, each entry choosing its own
 // program. (The newer presets follow the released ones in the program list, whatever their genre.)
+// The tuner over the amp face: its two controls are real buttons, Esc closes it, and it shows no note once the
+// audio has stopped.
+void tunerUiTests (LeviathanEditor& editor, juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto* panel = panelOf (editor);
+    auto* tuner = panel->findChildWithID ("tuner");
+    auto* mute = tuner != nullptr ? dynamic_cast<juce::Button*> (tuner->findChildWithID ("tunerMute")) : nullptr;
+    auto* close = tuner != nullptr ? dynamic_cast<juce::Button*> (tuner->findChildWithID ("tunerClose")) : nullptr;
+    check (tuner != nullptr && mute != nullptr && close != nullptr, "the tuner's OUTPUT MUTED and CLOSE controls are not buttons");
+    if (tuner == nullptr || mute == nullptr || close == nullptr)
+        return;
+
+    p.setCurrentProgram (0);
+    p.prepareToPlay (48000.0, 512);
+    juce::AudioBuffer<float> buf (2, 512);
+    juce::MidiBuffer midi;
+    int sample = 0;
+    const auto play = [&] (int ticks)   // a low A, with the editor's timer going at its 30 times a second
+    {
+        for (int tick = 0; tick < ticks; ++tick)
+        {
+            for (int b = 0; b < 3; ++b)
+            {
+                for (int i = 0; i < 512; ++i, ++sample)
+                {
+                    buf.setSample (0, i, stringTone (110.0, sample, 48000.0));
+                    buf.setSample (1, i, buf.getSample (0, i));
+                }
+                p.processBlock (buf, midi);
+            }
+            editor.refreshNow();
+        }
+    };
+
+    panel->showTuner (true);
+    play (2);
+    check (tuner->isVisible() && mute->isShowing() == close->isShowing() && mute->isVisible() && close->isVisible(), "the tuner's buttons do not show with it");
+    check (mute->getBounds() == juce::Rectangle<int> (16, 14, 150, 22) && close->getBounds() == juce::Rectangle<int> (tuner->getWidth() - 96, 14, 80, 22),
+           "the tuner's buttons have moved");
+
+    // Within reach of the keyboard and of a screen reader: focusable, named, and answering the Return key.
+    for (auto* b : { mute, close })
+    {
+        check (b->getWantsKeyboardFocus() && b->isAccessible() && b->getTitle().isNotEmpty() && b->getButtonText().isNotEmpty(),
+               "the tuner's " + b->getComponentID() + " button cannot be focused or has no name");
+        check (static_cast<juce::Component*> (b)->keyPressed (juce::KeyPress (juce::KeyPress::returnKey)),
+               "the tuner's " + b->getComponentID() + " button does not answer the Return key");
+    }
+    check (tuner->getTitle() == "Tuner" && tuner->isFocusContainer(), "the tuner display has no name for a screen reader");
+
+    // OUTPUT MUTED
+    check (proc.tunerMute.load() && mute->getToggleState() && mute->getButtonText() == "OUTPUT MUTED", "the tuner does not open with the output muted");
+    mute->onClick();
+    play (1);
+    check (! proc.tunerMute.load() && ! mute->getToggleState() && mute->getButtonText() == "OUTPUT LIVE", "the OUTPUT MUTED button does not unmute");
+    mute->onClick();
+    play (1);
+    check (proc.tunerMute.load() && mute->getToggleState(), "the OUTPUT LIVE button does not mute again");
+
+    // The reading, and what becomes of it when the host stops sending audio.
+    play (20);
+    check (panel->tunerReading() == "A2, in tune", "the tuner reads \"" + panel->tunerReading() + "\" for a low A");
+    check (tuner->getDescription() == panel->tunerReading(), "a screen reader is told \"" + tuner->getDescription() + "\"");
+    for (int tick = 0; tick < 12; ++tick)
+        editor.refreshNow();   // the editor's timer goes on, the audio does not
+    check (panel->tunerReading().isEmpty(), "with the audio stopped the tuner still shows \"" + panel->tunerReading() + "\"");
+    check (tuner->getDescription() == "Play a string", "with the audio stopped a screen reader is told \"" + tuner->getDescription() + "\"");
+    play (20);
+    check (panel->tunerReading() == "A2, in tune", "the tuner does not read again when the audio comes back");
+
+    // CLOSE, and Esc.
+    close->onClick();
+    check (! proc.tunerOn.load() && ! tuner->isVisible() && ! panel->tunerShown(), "the tuner's CLOSE button does not close it");
+    check (! editor.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) || editor.isFilling(), "Esc is taken with nothing to close");
+    panel->showTuner (true);
+    check (panel->tunerReading().isEmpty(), "the tuner opens showing the note from last time");
+    check (editor.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) && ! proc.tunerOn.load() && ! tuner->isVisible(), "Esc does not close the tuner");
+    editor.refreshNow();
+}
+
+// The curve on the cabinet page is worked out from all of a loaded impulse response, not its first third of a second.
+void cabGraphTests (LeviathanEditor& editor, juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto* panel = panelOf (editor);
+    p.setCurrentProgram (0);
+
+    // A click and an echo of half its size 20000 samples on: every 2.4 Hz the two add up or cancel, so the true
+    // response swings over 9.5 dB. Without the echo it would be a flat line.
+    const int echoAt = 20000;
+    juce::AudioBuffer<float> ir (1, echoAt + 1);
+    ir.clear();
+    ir.setSample (0, 0, 0.5f);
+    ir.setSample (0, echoAt, 0.25f);
+    const auto file = writeTestIR (ir, 48000.0);
+    proc.setUserIR (0, file);
+    setParam (p, "cabA", (float) LeviathanProcessor::userCabIndex());
+    p.prepareToPlay (48000.0, 512);
+    editor.showView (2);
+    editor.refreshNow();
+    check (proc.cabUsesFile (0), "the test impulse response was not taken");
+
+    float worst = 0.0f, lowest = 1000.0f, highest = -1000.0f;
+    for (int i = 0; i < AmpPanel::cabGraphPoints; ++i)
+    {
+        const double w = juce::MathConstants<double>::twoPi * (double) AmpPanel::cabGraphHz (i) / 48000.0;
+        const auto response = 0.5 + 0.25 * std::polar (1.0, -w * (double) echoAt);
+        const float expected = (float) (20.0 * std::log10 (std::abs (response) * 0.125 / std::sqrt (0.3125)) + 10.0);
+        const float shown = panel->cabGraphDb (0, i);
+        worst = juce::jmax (worst, std::abs (shown - expected));
+        lowest = juce::jmin (lowest, shown);
+        highest = juce::jmax (highest, shown);
+    }
+    check (worst < 0.02f, "the cabinet graph is up to " + juce::String (worst, 2) + " dB away from the response of the whole impulse response");
+    check (highest - lowest > 8.0f, "the cabinet graph leaves out an echo 417 ms into the file: its curve spans only "
+                                    + juce::String (highest - lowest, 2) + " dB");
+
+    // Silence in front of the file and behind it is not part of what plays.
+    juce::AudioBuffer<float> padded (1, 4000 + echoAt + 1 + 6000);
+    padded.clear();
+    padded.copyFrom (0, 4000, ir, 0, 0, echoAt + 1);
+    const auto file2 = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-test-ir-padded.wav");
+    writeTestIR (padded, 48000.0).moveFileTo (file2);
+    std::array<float, (size_t) AmpPanel::cabGraphPoints> before {};
+    for (int i = 0; i < AmpPanel::cabGraphPoints; ++i)
+        before[(size_t) i] = panel->cabGraphDb (0, i);
+    proc.setUserIR (0, file2);
+    proc.refreshNow();
+    editor.refreshNow();
+    float moved = 0.0f;
+    for (int i = 0; i < AmpPanel::cabGraphPoints; ++i)
+        moved = juce::jmax (moved, std::abs (panel->cabGraphDb (0, i) - before[(size_t) i]));
+    check (moved < 0.02f, "silence around an impulse response moves the cabinet graph by " + juce::String (moved, 2) + " dB");
+
+    proc.setUserIR (0, {});
+    file.deleteFile();
+    file2.deleteFile();
+    p.setCurrentProgram (0);
+    p.prepareToPlay (48000.0, 512);
+    editor.showView (0);
+    editor.refreshNow();
+}
+
 void presetMenuTests (LeviathanEditor& editor, juce::AudioProcessor& p)
 {
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
@@ -1899,7 +2740,6 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
 
         // A moment of playing, so the meters and reduction bars show something, then one tick of the editor's timer.
         p->prepareToPlay (48000.0, 512);
-        juce::Thread::sleep (150);
         auto play = [&]
         {
             juce::AudioBuffer<float> buf (2, 512);
@@ -1920,6 +2760,8 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
         presetMenuTests (*editor, *p);
         tipTests (*editor, *p);
         aboutTests (*editor);
+        tunerUiTests (*editor, *p);
+        cabGraphTests (*editor, *p);
         {
             const char* const files[] = { "about.png", "about-license.png", "about-credits.png" };
             for (int page = 0; page < 3; ++page)
@@ -2004,14 +2846,12 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
                 proc.setUserIR (0, file);
                 setParam (*p, "cabA", (float) LeviathanProcessor::userCabIndex());
                 p->prepareToPlay (48000.0, 512);
-                juce::Thread::sleep (150);
                 play();
                 save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cab-file.png");
                 proc.setUserIR (0, {});
                 file.deleteFile();
                 p->setCurrentProgram (0);
                 p->prepareToPlay (48000.0, 512);
-                juce::Thread::sleep (150);
             }
         }
 
@@ -2062,7 +2902,6 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
             check (proc.clickOn.load(), "the metronome switch does not switch the metronome on");
 
             app->prepareToPlay (48000.0, 512);
-            juce::Thread::sleep (150);
             juce::AudioBuffer<float> buf (2, 512);
             juce::MidiBuffer midi;
             for (int b = 0; b < 30; ++b)

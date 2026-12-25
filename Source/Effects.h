@@ -33,6 +33,22 @@ public:
 
     static float decayMs (float v) { return 5.0f * std::pow (100.0f, v); }
 
+    float level() const { return g; }   // where the gate stands: 1 open, 0 shut
+
+    // Puts the gate where silence leaves it: shut, or open when the suppressor is switched off. prepare() by
+    // itself leaves it open, and it would then close over the first moments of every session: in the Lead
+    // channel that moves the bias the last valve hands the power amp, which is heard as a soft thump.
+    void rest (const Params& p)
+    {
+        const bool off = p.threshold <= 0.001f;
+        hp.reset();
+        env = 0.0f;
+        holdCount = 0;
+        open = off;
+        g = off ? 1.0f : 0.0f;
+        std::fill (gain.begin(), gain.end(), g);
+    }
+
     // x: dry input (modified in place by the first stage). Returns the lowest gain applied in the block.
     float process (float* x, int n, const Params& p)
     {
@@ -208,6 +224,25 @@ public:
         }
     }
 
+    // Brings the pedal to where it sits with nothing played, and returns what it puts out then: nothing, except
+    // for a trace from the Chainsaw, whose second stage is biased. Call update() before and again afterwards,
+    // as for AmpCore::settle.
+    float settle()
+    {
+        for (auto* f : { &clipHp, &dryHp, &toneLp, &slewLp })
+            f->a = 0.0;
+
+        const int limit = (int) (0.25f * fs), enough = 64;
+        float now = 0.0f, last = 0.0f;
+        for (int i = 0, steady = 0; i < limit && steady < enough; ++i)
+        {
+            now = process (0.0f);
+            steady = juce::exactlyEqual (now, last) ? steady + 1 : 0;
+            last = now;
+        }
+        return now;
+    }
+
 private:
     Params prm;
     float fs = 48000.0f, drive = 30.0f, out = 1.0f;
@@ -244,13 +279,8 @@ public:
         if (--counter <= 0)
         {
             counter = interval;
-            phase += 2.0f * kPi * p.rateHz * (float) interval / fs;
-            if (phase > 2.0f * kPi) phase -= 2.0f * kPi;
-
-            // Sweep exponentially around 700 Hz; full depth covers roughly 150 Hz .. 3.3 kHz
-            const float hz = 700.0f * std::pow (4.7f, p.depth * std::sin (phase));
-            const float t = std::tan (kPi * juce::jmin (hz, 0.4f * fs) / fs);
-            coeff = (1.0f - t) / (1.0f + t);
+            phase = nextPhase (p);
+            coeff = coefficientAt (phase, p);
         }
 
         float v = x + std::tanh (last) * p.feedback * 0.9f;
@@ -265,7 +295,41 @@ public:
         return x + 0.5f * p.mix * (v - x);   // mix 1 = equal dry and wet, the deepest notches
     }
 
+    // Brings the stages to where a steady input leaves them and returns what then comes out, without moving
+    // the sweep. Nothing in leaves them empty and gives nothing out.
+    float settle (float x, const Params& p)
+    {
+        float v = x;                              // round the feedback loop: v = x + 0.9 feedback tanh (v)
+        for (int i = 0; i < 2000; ++i)
+        {
+            const float next = x + std::tanh (v) * p.feedback * 0.9f;
+            if (juce::exactlyEqual (next, v))
+                break;
+            v = next;
+        }
+        // An all-pass stage passes a steady level unchanged and holds it times (1 + coefficient): the
+        // coefficient of the sample that comes next.
+        z.fill (v * (1.0f + (counter <= 1 ? coefficientAt (nextPhase (p), p) : coeff)));
+        last = v;
+        return x + 0.5f * p.mix * (v - x);
+    }
+
 private:
+    float nextPhase (const Params& p) const
+    {
+        float next = phase + 2.0f * kPi * p.rateHz * (float) interval / fs;
+        if (next > 2.0f * kPi) next -= 2.0f * kPi;
+        return next;
+    }
+
+    // Sweep exponentially around 700 Hz; full depth covers roughly 150 Hz .. 3.3 kHz
+    float coefficientAt (float sweep, const Params& p) const
+    {
+        const float hz = 700.0f * std::pow (4.7f, p.depth * std::sin (sweep));
+        const float t = std::tan (kPi * juce::jmin (hz, 0.4f * fs) / fs);
+        return (1.0f - t) / (1.0f + t);
+    }
+
     std::array<float, 8> z {};
     float fs = 48000.0f, phase = 0.0f, coeff = 0.0f, last = 0.0f;
     int counter = 0, interval = 16;

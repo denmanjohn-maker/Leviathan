@@ -47,50 +47,110 @@ std::complex<double> biquadAt (double b0, double b1, double b2, double a1, doubl
 // Chromatic tuner shown over the amp face.
 struct TunerDisplay final : juce::Component
 {
+    // The two controls in its corners are real buttons, so they can be reached with the keyboard and by a screen reader.
+    struct Chip final : juce::Button
+    {
+        Chip (const juce::String& title, const char* id) : juce::Button (title)
+        {
+            setComponentID (id);
+            setTitle (title);   // what a screen reader calls it; the lettering on it says how things stand
+        }
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            const auto r = getLocalBounds().toFloat().reduced (0.5f);
+            g.setColour (getToggleState() ? blood.withAlpha (down ? 0.5f : 0.35f) : juce::Colour (down ? 0xff202022 : 0xff141414));
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (hasKeyboardFocus (false) ? juce::Colours::white : juce::Colour (over ? 0xff85878b : 0xff55575b));
+            g.drawRoundedRectangle (r, 3.0f, 1.0f);
+            g.setColour (panelText);
+            g.setFont (labelFont (10.0f));
+            g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+        }
+
+        void focusGained (FocusChangeType) override { repaint(); }
+        void focusLost (FocusChangeType) override   { repaint(); }
+    };
+
     std::function<void()> onClose, onToggleMute;
-    bool valid = false, muted = true;
+    bool valid = false;
     int note = 0;
     float cents = 0.0f, hz = 0.0f;
+    Chip muteButton { "Mute output while tuning", "tunerMute" }, closeButton { "Close tuner", "tunerClose" };
 
-    juce::Rectangle<int> closeArea() const { return { getWidth() - 96, 14, 80, 22 }; }
-    juce::Rectangle<int> muteArea() const { return { 16, 14, 150, 22 }; }
-
-    void mouseUp (const juce::MouseEvent& e) override
+    TunerDisplay()
     {
-        if (closeArea().contains (e.getPosition()) && onClose) onClose();
-        else if (muteArea().contains (e.getPosition()) && onToggleMute) onToggleMute();
+        setComponentID ("tuner");
+        setTitle ("Tuner");
+        setFocusContainerType (FocusContainerType::focusContainer);
+        muteButton.onClick = [this] { if (onToggleMute) onToggleMute(); };
+        closeButton.onClick = [this] { if (onClose) onClose(); };
+        closeButton.setButtonText ("CLOSE");
+        addAndMakeVisible (muteButton);
+        addAndMakeVisible (closeButton);
+        setMuted (true);
+        announce();
+    }
+
+    void resized() override
+    {
+        muteButton.setBounds (16, 14, 150, 22);
+        closeButton.setBounds (getWidth() - 96, 14, 80, 22);
+    }
+
+    // To a screen reader: a group named "Tuner" that holds the two buttons and is described by the current reading.
+    std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
+    {
+        return std::make_unique<juce::AccessibilityHandler> (*this, juce::AccessibilityRole::group);
+    }
+
+    void setMuted (bool muted)
+    {
+        muteButton.setToggleState (muted, juce::dontSendNotification);
+        muteButton.setButtonText (muted ? "OUTPUT MUTED" : "OUTPUT LIVE");
+    }
+
+    bool inTune() const { return valid && std::abs (cents) < 3.0f; }
+    static const char* noteName (int midiNote)
+    {
+        static const char* const names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        return names[((midiNote % 12) + 12) % 12];
+    }
+
+    // What the display shows, in words: empty while no string is sounding.
+    juce::String reading() const
+    {
+        if (! valid)
+            return {};
+        const int off = juce::roundToInt (cents);
+        return juce::String (noteName (note)) + juce::String (note / 12 - 1) + ", "
+               + (inTune() ? juce::String ("in tune") : juce::String (std::abs (off)) + (off > 0 ? " cents sharp" : " cents flat"));
+    }
+
+    // Keeps the description a screen reader gets in step with the display.
+    void announce()
+    {
+        const auto text = valid ? reading() : juce::String ("Play a string");
+        if (text != getDescription())
+            setDescription (text);
     }
 
     void paint (juce::Graphics& g) override
     {
-        static const char* const names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
         const auto b = getLocalBounds().toFloat();
         g.setColour (juce::Colour (0xff050506));   // solid: the logo and plate must not show through
         g.fillRoundedRectangle (b, 7.0f);
         g.setColour (juce::Colour (0xff3a3b3d));
         g.drawRoundedRectangle (b.reduced (3.0f), 5.0f, 1.0f);
 
-        auto chip = [&g] (juce::Rectangle<int> r, const juce::String& text, bool lit)
-        {
-            g.setColour (lit ? blood.withAlpha (0.35f) : juce::Colour (0xff141414));
-            g.fillRoundedRectangle (r.toFloat(), 3.0f);
-            g.setColour (juce::Colour (0xff55575b));
-            g.drawRoundedRectangle (r.toFloat(), 3.0f, 1.0f);
-            g.setColour (panelText);
-            g.setFont (labelFont (10.0f));
-            g.drawText (text, r, juce::Justification::centred);
-        };
-        chip (muteArea(), muted ? "OUTPUT MUTED" : "OUTPUT LIVE", muted);
-        chip (closeArea(), "CLOSE", false);
-
         const float cx = b.getCentreX();
-        const bool inTune = valid && std::abs (cents) < 3.0f;
+        const bool inTune = this->inTune();
         const auto lit = inTune ? juce::Colours::white : blood;
 
         // Note name, with its octave
         g.setFont (labelFont (120.0f));
         g.setColour (valid ? lit : juce::Colour (0xff2a2a2c));
-        const juce::String name = valid ? names[((note % 12) + 12) % 12] : "-";
+        const juce::String name = valid ? noteName (note) : "-";
         g.drawText (name, juce::Rectangle<float> (cx - 150.0f, 40.0f, 300.0f, 130.0f), juce::Justification::centred);
         if (valid)
         {
@@ -1092,6 +1152,20 @@ juce::String AmpPanel::tipFor (const juce::Component& target) const
     return {};
 }
 
+// How a calibration went, as shown beside the input meter.
+juce::String AmpPanel::calibrationNote (LeviathanProcessor::Calibration outcome, bool audioRunning, const juce::String& inputNow)
+{
+    using C = LeviathanProcessor::Calibration;
+    switch (outcome)
+    {
+        case C::done:       return "INPUT SET TO " + inputNow;
+        case C::tooQuiet:   return "STILL TOO QUIET AT " + inputNow + ": TURN YOUR INTERFACE UP, THEN CAL AGAIN";
+        case C::clipping:   return "CLIPPING ON THE WAY IN: TURN YOUR INTERFACE DOWN, THEN CAL AGAIN";   // no setting here can mend that
+        case C::noSignal:   break;
+    }
+    return audioRunning ? "NO SIGNAL: INPUT LEFT AS IT WAS" : "NO AUDIO IS RUNNING: INPUT LEFT AS IT WAS";
+}
+
 // CAL: listens for three seconds, then sets INPUT from the loudest thing it heard. A second press calls it off.
 void AmpPanel::toggleCalibration()
 {
@@ -1232,8 +1306,13 @@ void AmpPanel::showTuner (bool on)
     {
         tunerDisplay->toFront (false);
         pitchMisses = 100;
+        static_cast<TunerDisplay&> (*tunerDisplay).valid = false;   // no reading left over from the last time
     }
 }
+
+bool AmpPanel::tunerShown() const { return tunerDisplay->isVisible(); }
+
+juce::String AmpPanel::tunerReading() const { return static_cast<const TunerDisplay&> (*tunerDisplay).reading(); }
 
 void AmpPanel::showAbout (int page)
 {
@@ -1369,12 +1448,7 @@ void AmpPanel::timerCallback()
     // Calibration: three seconds of listening, then the outcome stays up for a moment where the output meter is.
     if (calTicks > 0 && --calTicks == 0)
     {
-        if (proc.finishInputCalibration())
-            calNote = proc.calibrationPeakDb() > -0.3f   // it arrives clipped: no setting here can mend that
-                          ? juce::String ("CLIPPING ON THE WAY IN: TURN YOUR INTERFACE DOWN, THEN CAL AGAIN")
-                          : "INPUT SET TO " + proc.apvts.getParameter ("input")->getCurrentValueAsText();
-        else
-            calNote = audioRunning ? "NO SIGNAL: INPUT LEFT AS IT WAS" : "NO AUDIO IS RUNNING: INPUT LEFT AS IT WAS";
+        calNote = calibrationNote (proc.finishInputCalibration(), audioRunning, proc.apvts.getParameter ("input")->getCurrentValueAsText());
         calNoteTicks = 105;
         calButton.setToggleState (false, juce::dontSendNotification);
     }
@@ -1414,7 +1488,9 @@ void AmpPanel::timerCallback()
     {
         auto& display = static_cast<TunerDisplay&> (*tunerDisplay);
         lev::PitchResult r;
-        if (proc.tuner.poll (r))
+        if (! audioRunning)
+            display.valid = false;   // the host has stopped sending audio: the last note is not a reading any more
+        else if (proc.tuner.poll (r))
         {
             if (r.valid && r.clarity > 0.8f)
             {
@@ -1429,7 +1505,8 @@ void AmpPanel::timerCallback()
             else if (++pitchMisses > 12)   // the string has died away
                 display.valid = false;
         }
-        display.muted = proc.tunerMute.load();
+        display.setMuted (proc.tunerMute.load());
+        display.announce();
     }
 
     look.glow = proc.apvts.getRawParameterValue ("bypass")->load() < 0.5f ? 0.4f + 0.6f * glow : 0.0f;
@@ -1501,51 +1578,62 @@ void AmpPanel::updateCabGraph()
             continue;
         graph.index[i] = index;   graph.fromFile[i] = fromFile;   graph.file[i] = file;   graph.mic[i] = mic;
 
-        // The impulse response as the convolver gets it: a loaded file loses its leading silence.
+        // The impulse response as the convolver plays it: all of a loaded file (its first channel), less whatever
+        // lies under -80 dB at either end.
         juce::AudioBuffer<float> ir;
         double rate = fs;
-        if (fromFile)
+        const float* d = nullptr;
+        int n = 0;
+        if (fromFile && LeviathanProcessor::readImpulseResponse (file, ir, rate))
         {
-            juce::AudioFormatManager formats;
-            formats.registerBasicFormats();
-            if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor (file) })
-            {
-                rate = reader->sampleRate;
-                const int length = (int) juce::jmin ((juce::int64) (rate * 2.0), reader->lengthInSamples);
-                juce::AudioBuffer<float> whole (1, juce::jmax (1, length));
-                whole.clear();
-                reader->read (&whole, 0, length, 0, true, false);
-                int start = 0;
-                while (start < length - 1 && std::abs (whole.getSample (0, start)) < 1.0e-4f)
-                    ++start;
-                ir.setSize (1, length - start);
-                ir.copyFrom (0, 0, whole, 0, start, length - start);
-            }
+            const float floor = juce::Decibels::decibelsToGain (-80.0f);
+            const auto* x = ir.getReadPointer (0);
+            int start = 0, end = ir.getNumSamples();
+            while (start < end - 1 && std::abs (x[start]) < floor)   ++start;
+            while (end > start + 1 && std::abs (x[end - 1]) < floor) --end;
+            d = x + start;
+            n = end - start;
         }
-        if (ir.getNumSamples() == 0)
+        else
+        {
+            rate = fs;
             ir = lev::makeCabIR (index == LeviathanProcessor::userCabIndex() ? 0 : index, fs, mic);
+            d = ir.getReadPointer (0);
+            n = ir.getNumSamples();
+        }
 
-        const auto* d = ir.getReadPointer (0);
-        const int n = ir.getNumSamples();
         double energy = 0.0;
         for (int k = 0; k < n; ++k)
             energy += (double) d[k] * d[k];
         const double norm = energy > 1.0e-8 ? 0.125 * std::sqrt (48000.0 / rate) / std::sqrt (energy) : 1.0;   // as the convolver normalises it
 
-        const int used = juce::jmin (n, 16384);
-        for (int p = 0; p < CabGraph::points; ++p)
+        // The response at each point of the graph, summed over every sample of the impulse response: a reflection
+        // late in a long file shapes the curve as it shapes the sound. One turning pointer per frequency, all moved
+        // on together sample by sample, which the compiler can do several at a time.
+        constexpr int points = CabGraph::points;
+        std::array<double, (size_t) points> turnRe, turnIm, atRe, atIm, sumRe, sumIm;
+        for (size_t p = 0; p < (size_t) points; ++p)
         {
-            const double w = juce::MathConstants<double>::twoPi * (double) CabGraph::hz (p) / rate;
-            std::complex<double> sum (0.0, 0.0), z (1.0, 0.0);
-            const auto step = std::polar (1.0, -w);
-            if (w < juce::MathConstants<double>::pi)
-                for (int k = 0; k < used; ++k)
-                {
-                    sum += (double) d[k] * z;
-                    z *= step;
-                }
-            graph.response[i][(size_t) p] = std::complex<float> (sum * norm);
+            const double w = juce::MathConstants<double>::twoPi * (double) CabGraph::hz ((int) p) / rate;
+            const bool inBand = w < juce::MathConstants<double>::pi;
+            turnRe[p] = std::cos (w);       turnIm[p] = -std::sin (w);
+            atRe[p] = inBand ? 1.0 : 0.0;   atIm[p] = 0.0;
+            sumRe[p] = sumIm[p] = 0.0;
         }
+        for (int k = 0; k < n; ++k)
+        {
+            const double x = (double) d[k];
+            for (size_t p = 0; p < (size_t) points; ++p)
+            {
+                sumRe[p] += x * atRe[p];
+                sumIm[p] += x * atIm[p];
+                const double re = atRe[p] * turnRe[p] - atIm[p] * turnIm[p];
+                atIm[p] = atRe[p] * turnIm[p] + atIm[p] * turnRe[p];
+                atRe[p] = re;
+            }
+        }
+        for (size_t p = 0; p < (size_t) points; ++p)
+            graph.response[i][p] = std::complex<float> ((float) (sumRe[p] * norm), (float) (sumIm[p] * norm));
     }
     graph.sampleRate = fs;
 
@@ -2372,6 +2460,11 @@ bool LeviathanEditor::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress::escapeKey && panel.aboutPage() >= 0)
     {
         panel.showAbout (-1);
+        return true;
+    }
+    if (key == juce::KeyPress::escapeKey && panel.tunerShown())
+    {
+        panel.showTuner (false);
         return true;
     }
     if ((filling && key == juce::KeyPress::escapeKey)

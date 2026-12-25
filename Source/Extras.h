@@ -191,8 +191,21 @@ public:
         float timeMs = 350.0f, feedback = 0.35f, mix = 0.25f, tone = 0.5f;
     };
 
-    static constexpr float maxSeconds = 2.0f;
+    static constexpr float maxSeconds = 3.0f;   // a quarter note at 20 BPM, the slowest tempo taken from a host
+    static constexpr float maxFeedback = 0.95f;
     static float timeFromUnit (float v) { return 20.0f * std::pow (75.0f, v); }   // 20 ms .. 1.5 s
+
+    // Seconds until the repeats have died away by 60 dB, for telling a host how long the plug-in rings on. Counts the
+    // feedback alone, so the filters in the loop only make the real repeats go sooner.
+    static double tailSeconds (int mode, float timeMs, float feedback)
+    {
+        const double time = juce::jlimit (0.0, (double) maxSeconds, 0.001 * (double) timeMs);
+        const double fb = juce::jlimit (0.0, (double) maxFeedback, (double) feedback);
+        if (fb < 0.001)
+            return time;   // the one repeat
+        const double repeats = std::ceil (std::log (0.001) / std::log (fb));
+        return time * (1.0 + repeats * (mode == pingPong ? 2.0 : 1.0));   // ping pong loses half as much a hop
+    }
 
     // Note length in beats for the sync choices after "Free": 1/4, dotted 1/8, 1/8, 1/8 triplet, 1/16.
     static float syncBeats (int choice)
@@ -226,7 +239,7 @@ public:
         const float target = juce::jlimit (16.0f, maxSeconds * fs, p.timeMs * 0.001f * fs);
         if (current < 0.0f) current = target;
         const float glide = 1.0f - std::exp (-1.0f / (0.08f * fs));   // time changes bend the pitch, as on tape
-        const float fb = juce::jlimit (0.0f, 0.95f, p.feedback), fbHalf = std::sqrt (fb);
+        const float fb = juce::jlimit (0.0f, maxFeedback, p.feedback), fbHalf = std::sqrt (fb);
         const float mixStep = 1.0f - std::exp (-1.0f / (0.03f * fs));
         const float lfoInc = 2.0f * kPi * 0.6f / fs;
         const int mask = (int) buf[0].size() - 1;
@@ -331,7 +344,7 @@ public:
         {
             const float t = (float) fadeLeft / (float) fadeLen;   // weight of the tap being left
             const float f = t * t * (3.0f - 2.0f * t);
-            y += f * (readRing (buf, w, oldDelay) - y);
+            y += f * (readRing (buf, w, juce::jmax (2.0f, oldDelay)) - y);   // never past the write head
             oldDelay += step;
             --fadeLeft;
         }
@@ -366,7 +379,11 @@ private:
     void jump (int dir)
     {
         const int base = w - (int) delay;                               // where the read point is now
-        const int room = (int) span - 2, lo = (int) minJump;
+        const int room = (int) span - 2;
+        // Shifting up, the read point gives up fadeLen * -step samples of delay while its jump is faded in. A jump
+        // shorter than that would leave it under the floor again at the end of its own fade, and the tap the next
+        // jump fades out would then run past the write head into audio from a whole ring ago.
+        const int lo = dir > 0 ? juce::jmax ((int) minJump, (int) std::ceil ((float) fadeLen * -step) + 2) : (int) minJump;
         if (room <= lo + 4) return;
 
         // Coarse search for the lags at which the waveform repeats, then keep the longest good one.
@@ -496,7 +513,8 @@ class Tuner
 public:
     void prepare (double sampleRate)
     {
-        const juce::SpinLock::ScopedLockType sl (lock);
+        const juce::ScopedLock reading (readLock);
+        const juce::SpinLock::ScopedLockType writing (writeLock);
         factor = juce::jmax (1, juce::roundToInt (sampleRate / 12000.0));
         rate = (float) sampleRate / (float) factor;
         for (auto& f : aa) { f.reset(); f.lowpass ((float) sampleRate, 1800.0f); }
@@ -507,15 +525,17 @@ public:
         fresh = 0;
     }
 
-    // Audio thread.
-    void push (const float* x, int n)
+    // Audio thread. With a second input the two are averaged, so a guitar on either one is heard. Only prepare()
+    // can keep a block out (false); reading the tuner never does, because the FIFO has one writer and one reader.
+    bool push (const float* x, int n) { return push (x, nullptr, n); }
+    bool push (const float* left, const float* right, int n)
     {
-        const juce::SpinLock::ScopedTryLockType sl (lock);
+        const juce::SpinLock::ScopedTryLockType sl (writeLock);
         if (! sl.isLocked())
-            return;
+            return false;
         for (int i = 0; i < n; ++i)
         {
-            const float v = aa[1].process (aa[0].process (x[i]));
+            const float v = aa[1].process (aa[0].process (right != nullptr ? 0.5f * (left[i] + right[i]) : left[i]));
             if (++phase >= factor)
             {
                 phase = 0;
@@ -524,12 +544,14 @@ public:
                     ring[(size_t) scope.startIndex1] = v;
             }
         }
+        return true;
     }
 
-    // Message thread: returns true when there was enough new audio for a fresh reading.
+    // Message thread: returns true when there was enough new audio for a fresh reading. The audio thread is not
+    // held up while the pitch is worked out.
     bool poll (PitchResult& result)
     {
-        const juce::SpinLock::ScopedLockType sl (lock);
+        const juce::ScopedLock reading (readLock);
         int ready = fifo.getNumReady();
         while (ready > 0)
         {
@@ -550,10 +572,18 @@ public:
     }
 
     // Offline use (tests): feed audio and analyse the latest window.
-    PitchResult analyseNow() { PitchResult r; fresh = 256; poll (r); return r; }
+    PitchResult analyseNow()
+    {
+        const juce::ScopedLock reading (readLock);
+        PitchResult r;
+        fresh = 256;
+        poll (r);
+        return r;
+    }
 
 private:
-    juce::SpinLock lock;
+    juce::CriticalSection readLock;   // poll against prepare: the history and the detector
+    juce::SpinLock writeLock;         // push against prepare: the filters and the decimator
     std::array<Biquad, 2> aa;
     int factor = 4, phase = 0, fresh = 0;
     float rate = 12000.0f;

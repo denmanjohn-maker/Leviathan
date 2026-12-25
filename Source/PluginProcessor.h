@@ -28,7 +28,7 @@ public:
     const juce::String getName() const override { return "Leviathan"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 10.0; }   // reverb tail
+    double getTailLengthSeconds() const override;   // what rings on with the settings as they are
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
 
     int getNumPrograms() override;
@@ -55,10 +55,20 @@ public:
 
     // Cabinet slots: 0 = A, 1 = B.
     void setUserIR (int slot, const juce::File&);
-    juce::File getUserIR (int slot) const { return userIR[(size_t) slot]; }
+    juce::File getUserIR (int slot) const;
     static int userCabIndex() { return (int) lev::cabVoicings().size(); }
     lev::MicSetup micSetup (int slot) const;
-    bool cabUsesFile (int slot) const { return cabFromFile[(size_t) slot].load(); }   // a loaded IR has its mic baked in
+    bool cabUsesFile (int slot) const { return cabSlots[(size_t) slot].fromFile.load(); }   // a loaded IR has its mic baked in
+
+    // Reads an impulse-response file the way the cabinet takes it: at most its first maxIrSeconds, one or two
+    // channels (the cabinet plays the first). False for a file that cannot be read or holds nothing above -80 dB;
+    // the slot then plays the first built-in cabinet instead.
+    static constexpr double maxIrSeconds = 10.0;
+    static bool readImpulseResponse (const juce::File&, juce::AudioBuffer<float>& ir, double& fileRate);
+
+    // What the plug-in's timer does: brings the cabinets up to date with their settings and reports the latency.
+    // For tests and other use without a running message loop.
+    void refreshNow();
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> outputLevel { 0.0f };     // drives the glow in the UI
@@ -84,21 +94,61 @@ public:
     // Input calibration: listens to the guitar as it reaches the amp, then sets INPUT so that the hardest strum
     // peaks at -12 dBFS, the level the amp and the presets are voiced for.
     static constexpr float calibrationTargetDb = -12.0f;
+    enum class Calibration
+    {
+        noSignal,    // nothing was played (or no calibration was running): INPUT stays as it was
+        done,        // INPUT is set and the hardest strum now peaks at the target
+        tooQuiet,    // INPUT is at the top of its range and the strum still falls short: more gain is needed at the interface
+        clipping     // an input reached full scale: INPUT is set, but the interface has to come down first
+    };
     void beginInputCalibration();
     void cancelInputCalibration()   { calibrating = false; }
-    bool finishInputCalibration();               // false: nothing was played, and INPUT stays as it was
+    Calibration finishInputCalibration();
     bool isCalibrating() const      { return calibrating.load(); }
-    float calibrationPeakDb() const { return juce::Decibels::gainToDecibels (calPeak.load(), -200.0f); }   // the loudest it heard
+    // The loudest it heard: as the amp gets the guitar (two inputs averaged unless the routing is Stereo), which the
+    // gain is worked out from, and on any one input by itself, which is what shows clipping at the interface.
+    float calibrationPeakDb() const      { return juce::Decibels::gainToDecibels (calPeak.load(), -200.0f); }
+    float calibrationInputPeakDb() const { return juce::Decibels::gainToDecibels (calInputPeak.load(), -200.0f); }
     std::atomic<bool> clickOn { false };         // metronome: never saved, so it is off whenever the plug-in loads
     std::atomic<juce::uint32> beats { 0 };       // counts the metronome's ticks, for a lamp
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
-    void timerCallback() override;
-    void loadCab (int slot);
+    void timerCallback() override { refreshNow(); }
     void resetToneParameters();
-    void processChunk (float* const* io, int numCh, int n);
+    void processChunk (float* const* io, int numIn, int numOut, int n);
     void applyCabFilters (float* const* io, int n);
+    void measureCalibration (const juce::AudioBuffer<float>&, int numIn);
+
+    // One cabinet slot: the convolver that is playing and a spare. A new cabinet (another model, a moved microphone,
+    // a loaded file) is always built into the spare, away from the audio thread, and then faded in over 50 ms. The
+    // convolver the audio thread is running is never loaded into: JUCE's Convolution does not allow its load and
+    // process calls to overlap.
+    struct CabSlot
+    {
+        enum State { idle, building, ready, fading };
+
+        explicit CabSlot (juce::dsp::ConvolutionMessageQueue& queue)
+            : conv { juce::dsp::Convolution (queue), juce::dsp::Convolution (queue) } {}
+
+        std::array<juce::dsp::Convolution, 2> conv;
+        std::atomic<int> state { idle };      // idle > building > ready (builder) > fading > idle (audio thread)
+        std::atomic<int> active { 0 };        // which of the two is playing: changed by the audio thread, at the end of a fade
+        int fadePos = 0;                      // audio thread: how far the fade has come, in samples
+
+        // What the newest build was made from, so that anyone can tell whether another is due.
+        std::atomic<int> builtCab { -1 }, builtStamp { -1 }, builtMicType { 0 };
+        std::atomic<float> builtMicPos { 0.0f }, builtMicDist { 0.0f };
+        std::atomic<bool> fromFile { false };
+        std::atomic<float> seconds { 0.045f };   // length of the impulse response, for the tail
+
+        std::atomic<int> irStamp { 0 };       // goes up each time a file is set
+        juce::File userIR;                    // guarded by irLock
+    };
+    bool cabIsStale (int slot) const;
+    bool buildSpareCab (int slot);
+    void buildCab (int slot, juce::dsp::Convolution&);   // with cabBuildLock held
+    void runCab (int slot, float* const* io, int n, bool play);
     void addClick (juce::AudioBuffer<float>&, int numOut);
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
@@ -108,7 +158,7 @@ private:
     std::atomic<int> presetStamp { 0 };
     std::atomic<float> hostTempo { 0.0f }, ownTempo { 120.0f };   // hostTempo 0: the host gives none
     std::atomic<bool> clickRestart { false }, calibrating { false };
-    std::atomic<float> calPeak { 0.0f };          // the loudest input sample heard while calibrating
+    std::atomic<float> calPeak { 0.0f }, calInputPeak { 0.0f };   // the loudest samples heard while calibrating
     bool clickWasOn = false;
     lev::TapTempo taps;
     lev::Metronome click;
@@ -131,21 +181,38 @@ private:
     std::array<std::unique_ptr<juce::dsp::Oversampling<float>>, 3> oversamplers;   // 2x, 4x, 8x
     int activeFactorIndex = -1;   // 0 = off, 1..3 = oversamplers[i-1]
 
-    std::array<juce::dsp::Convolution, 2> cabs;
+    // The settings of the oversampled stages (the pedals in front of the amp, the preamp and the power amp)
+    // and of the suppressor.
+    struct AmpSetup
+    {
+        lev::AmpParams amp;
+        lev::Overdrive::Params overdrive;
+        lev::Phaser::Params phaser;
+        lev::Suppressor::Params suppressor;   // not oversampled, but its gate reaches into the amp
+        bool overdriveOn = false, phaserOn = false, phaserPost = false;
+    };
+    AmpSetup ampSetup() const;
+    static bool sameSetup (const AmpSetup&, const AmpSetup&);
+    void prepareAmp (int factorIndex, const AmpSetup&);   // sets those stages up and brings them to rest
+    AmpSetup restSetup;                                   // the settings they were last brought to rest with
+    bool ampCold = true;                                  // audio thread: no block has run since prepareToPlay
+
+    juce::dsp::ConvolutionMessageQueue cabQueue;          // one loader thread for all four convolvers; declared before them
+    std::array<CabSlot, 2> cabSlots { CabSlot (cabQueue), CabSlot (cabQueue) };
+    juce::CriticalSection cabBuildLock;                   // one cabinet is built at a time; never taken by live audio
+    juce::CriticalSection irLock;                         // the IR file names
+    juce::dsp::ProcessSpec cabSpec { 48000.0, 512, 2 };   // guarded by cabBuildLock
+    int cabFadeLength = 2400;                             // 50 ms
+    bool cabsCold = true;                                 // audio thread: nothing has been played since prepareToPlay
     std::array<std::array<lev::Biquad, 2>, 2> cabRes;     // [slot][channel]
     std::array<lev::Biquad, 2> punchLow, punchHigh;
     lev::Widener widener;
-    juce::AudioBuffer<float> work, cabB;
+    juce::AudioBuffer<float> work, cabB, cabFade;
     juce::SmoothedValue<float> inGain, outGain, cabLevel, cabMix, cabPolarity;
     std::array<lev::CutFilter, 2> cabLoCut, cabHiCut;     // per channel
     bool loCutWasOn = false, hiCutWasOn = false;
     float loCutNow = 0.0f, hiCutNow = 1.0f, cutGlide = 0.05f;   // settings gliding towards their knobs
     float rateTrim = 1.0f;                                // keeps the cabinet level the same at every sample rate
-
-    std::array<juce::File, 2> userIR;
-    std::array<int, 2> loadedCab { -1, -1 };
-    std::array<lev::MicSetup, 2> loadedMic;
-    std::array<std::atomic<bool>, 2> cabDirty, cabFromFile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LeviathanProcessor)
 };

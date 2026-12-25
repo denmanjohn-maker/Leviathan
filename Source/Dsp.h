@@ -32,59 +32,74 @@ struct OnePole
 // RBJ biquad, transposed direct form II.
 struct Biquad
 {
-    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    // Coefficients and state in double precision. At an oversampled rate the poles of a low filter sit so close
+    // to 1 that single precision cannot tell them from it. Such a filter hummed to itself whenever a steady
+    // level passed through it, as the Lead channel's last valve leaves one, and at 8x of 192 kHz it ran away.
+    double b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0;
 
-    void reset() { z1 = z2 = 0.0f; }
+    void reset() { z1 = z2 = 0.0; }
 
     float process (float x)
     {
-        const float y = b0 * x + z1;
-        z1 = b1 * x - a1 * y + z2;
-        z2 = b2 * x - a2 * y;
-        return y;
+        const double in = (double) x, y = b0 * in + z1;
+        z1 = b1 * in - a1 * y + z2;
+        z2 = b2 * in - a2 * y;
+        return (float) y;
     }
 
-    void set (float nb0, float nb1, float nb2, float na0, float na1, float na2)
+    // Puts the filter where a steady input leaves it and returns what then comes out.
+    float settle (float x)
     {
-        const float inv = 1.0f / na0;
+        const double in = (double) x, pass = 1.0 + a1 + a2;
+        const double y = pass > 0.0 ? in * (b0 + b1 + b2) / pass : 0.0;
+        z1 = y - b0 * in;
+        z2 = b2 * in - a2 * y;
+        return (float) y;
+    }
+
+    void set (double nb0, double nb1, double nb2, double na0, double na1, double na2)
+    {
+        const double inv = 1.0 / na0;
         b0 = nb0 * inv; b1 = nb1 * inv; b2 = nb2 * inv; a1 = na1 * inv; a2 = na2 * inv;
     }
 
     static float clampHz (float fs, float hz) { return juce::jlimit (10.0f, 0.45f * fs, hz); }
+    static double angle (float fs, float hz) { return 2.0 * juce::MathConstants<double>::pi * (double) clampHz (fs, hz) / (double) fs; }
+    static double gainOf (float db) { return std::pow (10.0, (double) db / 40.0); }
 
     void peak (float fs, float hz, float q, float db)
     {
-        const float A = std::pow (10.0f, db / 40.0f), w = 2.0f * kPi * clampHz (fs, hz) / fs;
-        const float al = std::sin (w) / (2.0f * q), c = std::cos (w);
-        set (1 + al * A, -2 * c, 1 - al * A, 1 + al / A, -2 * c, 1 - al / A);
+        const double A = gainOf (db), w = angle (fs, hz);
+        const double al = std::sin (w) / (2.0 * (double) q), c = std::cos (w);
+        set (1.0 + al * A, -2.0 * c, 1.0 - al * A, 1.0 + al / A, -2.0 * c, 1.0 - al / A);
     }
 
     void lowShelf (float fs, float hz, float db)
     {
-        const float A = std::pow (10.0f, db / 40.0f), w = 2.0f * kPi * clampHz (fs, hz) / fs;
-        const float c = std::cos (w), al = std::sin (w) * 0.70710678f, s = 2.0f * std::sqrt (A) * al;
-        set (A * ((A + 1) - (A - 1) * c + s), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - s),
-             (A + 1) + (A - 1) * c + s, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - s);
+        const double A = gainOf (db), w = angle (fs, hz);
+        const double c = std::cos (w), al = std::sin (w) * 0.7071067811865476, s = 2.0 * std::sqrt (A) * al;
+        set (A * ((A + 1.0) - (A - 1.0) * c + s), 2.0 * A * ((A - 1.0) - (A + 1.0) * c), A * ((A + 1.0) - (A - 1.0) * c - s),
+             (A + 1.0) + (A - 1.0) * c + s, -2.0 * ((A - 1.0) + (A + 1.0) * c), (A + 1.0) + (A - 1.0) * c - s);
     }
 
     void highShelf (float fs, float hz, float db)
     {
-        const float A = std::pow (10.0f, db / 40.0f), w = 2.0f * kPi * clampHz (fs, hz) / fs;
-        const float c = std::cos (w), al = std::sin (w) * 0.70710678f, s = 2.0f * std::sqrt (A) * al;
-        set (A * ((A + 1) + (A - 1) * c + s), -2 * A * ((A - 1) + (A + 1) * c), A * ((A + 1) + (A - 1) * c - s),
-             (A + 1) - (A - 1) * c + s, 2 * ((A - 1) - (A + 1) * c), (A + 1) - (A - 1) * c - s);
+        const double A = gainOf (db), w = angle (fs, hz);
+        const double c = std::cos (w), al = std::sin (w) * 0.7071067811865476, s = 2.0 * std::sqrt (A) * al;
+        set (A * ((A + 1.0) + (A - 1.0) * c + s), -2.0 * A * ((A - 1.0) + (A + 1.0) * c), A * ((A + 1.0) + (A - 1.0) * c - s),
+             (A + 1.0) - (A - 1.0) * c + s, 2.0 * ((A - 1.0) - (A + 1.0) * c), (A + 1.0) - (A - 1.0) * c - s);
     }
 
     void lowpass (float fs, float hz, float q = 0.7071f)
     {
-        const float w = 2.0f * kPi * clampHz (fs, hz) / fs, al = std::sin (w) / (2.0f * q), c = std::cos (w);
-        set ((1 - c) * 0.5f, 1 - c, (1 - c) * 0.5f, 1 + al, -2 * c, 1 - al);
+        const double w = angle (fs, hz), al = std::sin (w) / (2.0 * (double) q), c = std::cos (w);
+        set ((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5, 1.0 + al, -2.0 * c, 1.0 - al);
     }
 
     void highpass (float fs, float hz, float q = 0.7071f)
     {
-        const float w = 2.0f * kPi * clampHz (fs, hz) / fs, al = std::sin (w) / (2.0f * q), c = std::cos (w);
-        set ((1 + c) * 0.5f, -(1 + c), (1 + c) * 0.5f, 1 + al, -2 * c, 1 - al);
+        const double w = angle (fs, hz), al = std::sin (w) / (2.0 * (double) q), c = std::cos (w);
+        set ((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5, 1.0 + al, -2.0 * c, 1.0 - al);
     }
 };
 
@@ -251,6 +266,60 @@ public:
         x = presEq.process (depthEq.process (x * masterSm));
         x = std::tanh (x * 0.9f) * powerDrive;                  // phase inverter
 
+        float y = valves (x);
+        y = tubeEq2.process (tubeEq1.process (y));
+        return xfLp.process (xfHp.hp (y)) * channelTrim;  // output transformer, then the channel's volume
+    }
+
+    // Brings the amp to the operating point it holds with nothing played: `rest` is what the pedals in front
+    // put out then, `gate` where the suppressor stands. Call update() before, and again afterwards.
+    // Without this the bias of each valve reaches the coupling capacitor behind it as a step when audio starts,
+    // and four stages of gain turn that into a thump: -6 dBFS in 0.1.0.
+    void settle (float rest, float gate)
+    {
+        gainSm = gainTarget;
+        masterSm = masterTarget;
+        gateSm = gate;
+
+        // The preamp: one pass in which every capacitor charges at once leaves each of them at its level.
+        // update() puts their cutoffs back.
+        for (auto* f : { &inHp, &c1, &c2, &c3, &l2, &l4, &xfHp })
+            f->a = 0.0;
+        process (rest, gate);
+
+        // What the preamp then hands on: nothing from Clean and Crunch, the bias of its last valve from Lead.
+        // The filters behind it are put where that leaves them, in the order process() runs them.
+        float x = (prm.channel == 0 ? 2.6f : 1.0f) * (float) l4.z * gate;
+        x = trebleEq.settle (midEq.settle (bassEq.settle (x))) * 0.5f;
+        if (! prm.powerAmp)
+            return;
+
+        x = presEq.settle (depthEq.settle (x * masterSm));
+        x = std::tanh (x * 0.9f) * powerDrive;
+
+        // The supply sags by what the valves draw, which lowers what they draw: followed quickly here, though
+        // not so quickly that it overshoots.
+        const float attack = sagAtt, release = sagRel;
+        sagAtt = sagRel = 0.1f;
+        float y = 0.0f;
+        for (int i = 0; i < 2000; ++i)
+        {
+            const float before = sagEnv;
+            y = valves (x);
+            if (juce::exactlyEqual (before, sagEnv))
+                break;
+        }
+        sagAtt = attack;
+        sagRel = release;
+
+        xfHp.z = (double) tubeEq2.settle (tubeEq1.settle (y));   // the transformer blocks what is left
+        xfLp.reset();
+    }
+
+private:
+    // The push-pull pair on its sagging supply.
+    float valves (float x)
+    {
         const float h = headroom / (1.0f + 3.0f * prm.sag * sagEnv);   // supply sag
         const float k = 6.0f;
         float y = (softplus (k * (x - crossover)) - softplus (k * (-x - crossover))) / k;   // push-pull pair
@@ -259,12 +328,9 @@ public:
 
         const float a = std::abs (y);
         sagEnv += (a - sagEnv) * (a > sagEnv ? sagAtt : sagRel);
-
-        y = tubeEq2.process (tubeEq1.process (y));
-        return xfLp.process (xfHp.hp (y)) * channelTrim;  // output transformer, then the channel's volume
+        return y;
     }
 
-private:
     AmpParams prm;
     float fs = 48000.0f;
     OnePole inHp, c1, c2, c3, l2, l4, xfHp;
