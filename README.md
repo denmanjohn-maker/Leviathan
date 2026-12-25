@@ -8,6 +8,10 @@ Leviathan is free software under the [GNU Affero General Public License](#licens
 [JUCE](https://juce.com). All DSP and artwork is original and generated in code: no sampled impulse responses,
 no bitmap assets. The title typeface is UnifrakturMaguntia, bundled under the SIL Open Font License.
 
+**[Web page](https://denmanjohn-maker.github.io/Leviathan/)** ·
+**[Download](https://github.com/denmanjohn-maker/Leviathan/releases/latest)** ·
+**[Changelog](CHANGELOG.md)**
+
 ![Amp front](docs/front.png)
 
 <p>
@@ -267,6 +271,21 @@ The smoke test program takes options (on Linux, run the two that build the edito
 | `LeviathanSmokeTest --ui <folder>` | Only the editor part |
 | `LeviathanSmokeTest --levels` | Prints how loud each factory preset is and the trim that brings it level with Default |
 
+## Web page
+
+The [web page](https://denmanjohn-maker.github.io/Leviathan/) is the `docs/` folder, served by GitHub Pages
+from `main`: plain HTML and CSS with one small script, and no build step. [`docs/DESIGN.md`](docs/DESIGN.md)
+records its colours, type and components. Its pictures, and the screenshots at the top of this file, are made
+from the renders of the test suite:
+
+```sh
+LeviathanSmokeTest --ui shots
+python3 Tools/make_web_images.py shots    # needs Pillow
+```
+
+Use renders made on a Mac, since the lettering is drawn with the system's fonts. The Build workflow uploads
+them from every run as `Leviathan-screenshots`.
+
 ## Where to tweak
 
 | What | Where |
@@ -278,6 +297,7 @@ The smoke test program takes options (on Linux, run the two that build the edito
 | Parameters, ranges and units, presets and their level trims | `Source/PluginProcessor.cpp` |
 | Layout, drawing, tooltips, About box | `Source/PluginEditor.cpp` |
 | Shared artwork (tolex, brushed metal plates, pentagrams, lettering, app icon) | `Source/Artwork.h` |
+| The web page | `docs/index.html`, `docs/styles.css`, `docs/site.js` |
 
 ## License
 

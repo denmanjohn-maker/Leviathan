@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; font-src 'self'; script-src 'self'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+  <title>Leviathan: a free guitar amp plug-in for metal, for macOS</title>
+  <meta name="description" content="Leviathan is a free, open-source guitar amplifier plug-in for macOS: a three-channel tube amp voiced for metal, eight pedals, two miked cabinets with an impulse-response loader, a tuner and 26 presets. Audio Unit, VST3 and standalone.">
+  <link rel="canonical" href="https://denmanjohn-maker.github.io/Leviathan/">
+  <meta name="theme-color" content="#0e0e0f">
+  <meta name="color-scheme" content="dark">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Leviathan">
+  <meta property="og:title" content="Leviathan: a free guitar amp plug-in for metal">
+  <meta property="og:description" content="A three-channel tube amp voiced for metal, eight pedals, two miked cabinets and a tuner. Free and open source, for macOS: Audio Unit, VST3 and standalone.">
+  <meta property="og:url" content="https://denmanjohn-maker.github.io/Leviathan/">
+  <meta property="og:image" content="https://denmanjohn-maker.github.io/Leviathan/img/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Leviathan amplifier: a black amp head with a chrome blackletter logo and red pentagram knobs.">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <link rel="icon" type="image/png" sizes="32x32" href="img/favicon-32.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="img/favicon-192.png">
+  <link rel="apple-touch-icon" href="img/apple-touch-icon.png">
+
+  <link rel="preload" href="fonts/UnifrakturMaguntia-Book.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="fonts/barlow-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the content</a>
+
+  <header class="bar">
+    <div class="bar__inner">
+      <a class="wordmark" href="#top" aria-label="Leviathan, top of the page">
+        <span class="cross" aria-hidden="true"></span>
+        <span class="wordmark__name">Leviathan</span>
+        <span class="cross" aria-hidden="true"></span>
+      </a>
+      <nav class="bar__nav" aria-label="Sections">
+        <ul>
+          <li><a href="#tour">Tour</a></li>
+          <li><a href="#chain">Chain</a></li>
+          <li><a href="#pedals">Pedals</a></li>
+          <li><a href="#presets">Presets</a></li>
+          <li><a href="#install">Install</a></li>
+          <li><a href="#questions">Questions</a></li>
+        </ul>
+      </nav>
+      <a class="button button--primary button--small" data-download href="https://github.com/denmanjohn-maker/Leviathan/releases/latest">Download</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="wrap">
+        <p class="eyebrow">Guitar amp plug-in for macOS · Free and open source</p>
+        <h1 id="hero-title" class="logo">Leviathan</h1>
+        <p class="lead">A three-channel tube amp voiced for metal, with eight pedals, two miked cabinets and a tuner. It runs as an Audio Unit, as a VST3 plug-in and as an app of its own.</p>
+        <div class="actions">
+          <a class="button button--primary" data-download href="https://github.com/denmanjohn-maker/Leviathan/releases/latest">Download for macOS</a>
+          <a class="button button--steel" href="https://github.com/denmanjohn-maker/Leviathan">View source</a>
+        </div>
+        <p class="fine">
+          <span data-release>Free</span> · macOS 10.15 or later · Apple silicon and Intel · Signed and notarized
+        </p>
+      </div>
+      <div class="stage">
+        <a class="shot shot--hero" href="img/hero-2000.jpg" aria-label="The amp at full size">
+          <picture>
+            <source type="image/webp" srcset="img/hero-1000.webp 1000w, img/hero-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+            <img src="img/hero-2000.jpg" width="2000" height="1148" alt="The Leviathan amplifier: a black amp head with the name in chrome blackletter above a brushed-steel panel of red pentagram knobs, with the plug-in's preset menu, page tabs, tuner button and level meters beneath it." fetchpriority="high">
+          </picture>
+        </a>
+      </div>
+    </section>
+
+    <section class="facts" aria-label="At a glance">
+      <div class="wrap">
+        <ul class="plate">
+          <li><span class="plate__figure">3</span><span class="plate__legend">Channels</span><span class="plate__note">Clean · Crunch · Lead</span></li>
+          <li><span class="plate__figure">8</span><span class="plate__legend">Pedals</span><span class="plate__note">Four before the amp, four after</span></li>
+          <li><span class="plate__figure">2</span><span class="plate__legend">Miked cabinets</span><span class="plate__note">Eight models, or your own IRs</span></li>
+          <li><span class="plate__figure">26</span><span class="plate__legend">Presets</span><span class="plate__note">Level-matched, by genre</span></li>
+          <li><span class="plate__figure">11</span><span class="plate__legend">On the dials</span><span class="plate__note">Every knob on the amp</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="tour" aria-labelledby="tour-title">
+      <div class="wrap">
+        <p class="eyebrow">Tour</p>
+        <h2 id="tour-title" class="title">Five pages and a tuner</h2>
+        <p class="intro">Everything is on the surface. These are the plug-in's own pages, as the test suite renders them: nothing here is a mock-up.</p>
+
+        <div class="tour" data-tabs>
+          <div class="panel" id="page-amp" data-tab="Amp">
+            <h3 class="panel__title">Amp</h3>
+            <a class="shot" href="img/amp-2000.jpg" aria-label="The AMP page at full size">
+              <picture>
+                <source type="image/webp" srcset="img/amp-1000.webp 1000w, img/amp-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/amp-2000.jpg" width="2000" height="1120" loading="lazy" alt="The AMP page in the plug-in window: standby switch, channel selector, preamp gain, bass, middle, treble, master, presence and depth. A tooltip over the gain knob reads: Preamp Gain 6.50. How hard the preamp is driven.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>The front panel.</strong> Standby, three channels, preamp gain, a tone stack, and master, presence and depth on the power amp. Rest the pointer on any control and it says what it does and where it is set.</p>
+              <ul>
+                <li><strong>Clean</strong> uses two gentle stages and only breaks up near the top of the gain.</li>
+                <li><strong>Crunch</strong> uses three, for break-up and classic rhythm sounds.</li>
+                <li><strong>Lead</strong> cascades all four.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="panel" id="page-rear" data-tab="Rear">
+            <h3 class="panel__title">Rear</h3>
+            <a class="shot" href="img/rear-2000.jpg" aria-label="The REAR page at full size">
+              <picture>
+                <source type="image/webp" srcset="img/rear-1000.webp 1000w, img/rear-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/rear-2000.jpg" width="2000" height="1120" loading="lazy" alt="The REAR page: Mod switch, power tube selector, bias, sag, feedback and snarl.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>The power section.</strong> Pick the power tubes, then set bias, sag and negative feedback to taste.</p>
+              <ul>
+                <li><strong>6L6:</strong> round and slightly scooped.</li>
+                <li><strong>EL34:</strong> breaks up earlier, with a mid push.</li>
+                <li><strong>KT88:</strong> the most headroom, big lows and an extended top.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="panel" id="page-cab" data-tab="Cab">
+            <h3 class="panel__title">Cab</h3>
+            <a class="shot" href="img/cab-2000.jpg" aria-label="The CAB page at full size">
+              <picture>
+                <source type="image/webp" srcset="img/cab-1000.webp 1000w, img/cab-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/cab-2000.jpg" width="2000" height="1120" loading="lazy" alt="The CAB page: two speakers, each with a microphone drawn against it, a frequency-response graph, and controls for model, microphone, position, distance, mix and cut filters.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>Two cabinets, two microphones.</strong> The window draws each microphone against its speaker, and the frequency response of what comes out.</p>
+              <ul>
+                <li>Eight built-in cabinets, from a tight 1x12 to a deep 8x10.</li>
+                <li>Dynamic, ribbon or condenser, moved from the dust cap to the edge of the cone and up to twelve inches back.</li>
+                <li>Blend the two, flip the polarity of one, or load your own impulse response (WAV, AIFF or FLAC) into either slot.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="panel" id="page-fx1" data-tab="FX 1">
+            <h3 class="panel__title">FX 1</h3>
+            <a class="shot" href="img/pedals-2000.jpg" aria-label="The FX 1 page at full size">
+              <picture>
+                <source type="image/webp" srcset="img/pedals-1000.webp 1000w, img/pedals-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/pedals-2000.jpg" width="2000" height="1120" loading="lazy" alt="The FX 1 page: four black pedals named Suppressor, Compressor, Overdrive and Phaser.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>In front of the amp.</strong> A suppressor that listens to the dry guitar, a compressor with a blend control, a four-voice overdrive, and a phaser that can also sit after the cabinet.</p>
+            </div>
+          </div>
+
+          <div class="panel" id="page-fx2" data-tab="FX 2">
+            <h3 class="panel__title">FX 2</h3>
+            <a class="shot" href="img/pedals2-2000.jpg" aria-label="The FX 2 page at full size">
+              <picture>
+                <source type="image/webp" srcset="img/pedals2-1000.webp 1000w, img/pedals2-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/pedals2-2000.jpg" width="2000" height="1120" loading="lazy" alt="The FX 2 page: four black pedals named Equaliser, Chorus, Delay and Reverb.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>After the amp.</strong> A nine-band graphic equaliser between the power amp and the cabinet, then stereo chorus, delay and reverb once the cabinet has done its work.</p>
+            </div>
+          </div>
+
+          <div class="panel" id="page-tuner" data-tab="Tuner">
+            <h3 class="panel__title">Tuner</h3>
+            <a class="shot" href="img/tuner-2000.jpg" aria-label="The tuner at full size">
+              <picture>
+                <source type="image/webp" srcset="img/tuner-1000.webp 1000w, img/tuner-2000.webp 2000w" sizes="(min-width: 1160px) 1120px, calc(100vw - 40px)">
+                <img src="img/tuner-2000.jpg" width="2000" height="1120" loading="lazy" alt="The tuner: a large note name with a needle showing how far the string is from pitch.">
+              </picture>
+            </a>
+            <div class="panel__text">
+              <p><strong>A chromatic tuner.</strong> From the low B of a five-string bass upwards, at A4 = 440 Hz. It mutes the output while it is open unless you tell it not to, hears a guitar on either input, and works on standby.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="chain" aria-labelledby="chain-title">
+      <div class="wrap">
+        <p class="eyebrow">Signal chain</p>
+        <h2 id="chain-title" class="title">From the jack to the room</h2>
+        <p class="intro">One fixed chain, in the order a real rig is wired. Anything you are not using is switched out of the path.</p>
+
+        <ol class="chain">
+          <li class="chain__group">
+            <h3>In front</h3>
+            <ol>
+              <li>Transpose</li>
+              <li>Suppressor</li>
+              <li>Compressor</li>
+              <li>Overdrive</li>
+              <li>Phaser <small>pre amp</small></li>
+            </ol>
+          </li>
+          <li class="chain__group chain__group--amp">
+            <h3>Amp</h3>
+            <ol>
+              <li>Preamp <small>Clean, Crunch or Lead</small></li>
+              <li>Bass, Middle, Treble</li>
+              <li>Power amp <small>6L6, EL34 or KT88</small></li>
+              <li>Punch</li>
+              <li>Graphic equaliser</li>
+            </ol>
+          </li>
+          <li class="chain__group">
+            <h3>Cabinets</h3>
+            <ol>
+              <li>Cabinet A <small>and its microphone</small></li>
+              <li>Cabinet B <small>and its microphone</small></li>
+              <li>Mix, Level</li>
+              <li>Low cut, High cut</li>
+              <li>Mono, Stereo or Wide</li>
+            </ol>
+          </li>
+          <li class="chain__group">
+            <h3>After</h3>
+            <ol>
+              <li>Phaser <small>post cab</small></li>
+              <li>Chorus</li>
+              <li>Delay</li>
+              <li>Reverb</li>
+              <li>Output</li>
+            </ol>
+          </li>
+        </ol>
+        <p class="note">The overdrive, the pre-amp phaser, the preamp and the power amp run oversampled, at 1x, 2x, 4x or 8x.</p>
+      </div>
+    </section>
+
+    <section class="section" id="pedals" aria-labelledby="pedals-title">
+      <div class="wrap">
+        <p class="eyebrow">Pedals</p>
+        <h2 id="pedals-title" class="title">Eight pedals</h2>
+        <p class="intro">Four in front of the amp, four after it. Each has a footswitch and stays out of the signal when it is off.</p>
+
+        <ul class="board">
+          <li class="pedal">
+            <h3>Suppressor</h3>
+            <p>Listens to the dry guitar and closes both before the pedals and after the preamp, so it shuts fast on palm-muted stops without eating sustain. A hard gate for staccato riffing, or a soft expander for leads.</p>
+          </li>
+          <li class="pedal">
+            <h3>Compressor</h3>
+            <p>Soft-knee 4:1 with automatic make-up, for sustaining leads and evening out clean parts. Blend mixes the uncompressed guitar back in.</p>
+          </li>
+          <li class="pedal">
+            <h3>Overdrive</h3>
+            <p>Four voices. Mid Hump tightens the classic way, Tight cuts the lows for low tunings, Chainsaw is the Swedish buzzsaw, and Rodent clips hard and dark.</p>
+          </li>
+          <li class="pedal">
+            <h3>Phaser</h3>
+            <p>Four or eight stages. In front of the gain for the classic swirl, or after the cabinet, where it is cleaner and moves in stereo.</p>
+          </li>
+          <li class="pedal">
+            <h3>Equaliser</h3>
+            <p>Nine octave bands from 62 Hz to 16 kHz between the power amp and the cabinet, for scoops and mid pushes the tone controls do not reach.</p>
+          </li>
+          <li class="pedal">
+            <h3>Chorus</h3>
+            <p>Stereo, after the cabinet. Classic has one swept voice a side; Tri has three, thicker and steadier.</p>
+          </li>
+          <li class="pedal">
+            <h3>Delay</h3>
+            <p>Digital, Tape or Ping Pong, from 20 ms to 1.5 s, or locked to the tempo in note values. Tape repeats darken and saturate.</p>
+          </li>
+          <li class="pedal">
+            <h3>Reverb</h3>
+            <p>Room, Plate, Hall or Cathedral, with a low cut on its input so palm mutes stay clear underneath.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="section" id="presets" aria-labelledby="presets-title">
+      <div class="wrap">
+        <p class="eyebrow">Presets</p>
+        <h2 id="presets-title" class="title">Twenty-six places to start</h2>
+        <p class="intro">Grouped by genre in the preset menu and matched in loudness, so a change of preset is not a jump in volume. They are starting points, voiced from what is publicly known about the rigs they nod to, not matched by ear. <a href="https://github.com/denmanjohn-maker/Leviathan/blob/main/README.md#presets">What each one is aiming at</a> is in the README.</p>
+
+        <div class="genres">
+          <section class="genre" aria-labelledby="g-black">
+            <h3 id="g-black">Black metal</h3>
+            <ul>
+              <li><strong>Northern Frost</strong> <span>Raw, thin and trebly</span></li>
+              <li><strong>Blizzard Tremolo</strong> <span>Tighter, scooped, icy</span></li>
+              <li><strong>Imperial Night</strong> <span>Fuller and polished</span></li>
+              <li><strong>Cascadian Haze</strong> <span>Dark, saggy, atmospheric</span></li>
+            </ul>
+          </section>
+          <section class="genre" aria-labelledby="g-thrash">
+            <h3 id="g-thrash">Thrash</h3>
+            <ul>
+              <li><strong>Bay Area Crunch</strong> <span>Scooped, tight palm mutes</span></li>
+              <li><strong>Reign Attack</strong> <span>Mid-forward bite</span></li>
+              <li><strong>Rust Precision</strong> <span>Dry and articulate</span></li>
+              <li><strong>Teutonic Saw</strong> <span>Harsher top, boosted</span></li>
+              <li><strong>Cowboy Scoop</strong> <span>Razor-edged groove scoop</span></li>
+            </ul>
+          </section>
+          <section class="genre" aria-labelledby="g-core">
+            <h3 id="g-core">Metalcore</h3>
+            <ul>
+              <li><strong>Massachusetts Chug</strong> <span>Boosted, tight, present</span></li>
+              <li><strong>Parkway Breakdown</strong> <span>Huge lows</span></li>
+              <li><strong>Lamb Groove</strong> <span>Dry, mid-heavy groove</span></li>
+              <li><strong>Modern Djentle</strong> <span>Very tight, hard gate</span></li>
+            </ul>
+          </section>
+          <section class="genre" aria-labelledby="g-death">
+            <h3 id="g-death">Death metal</h3>
+            <ul>
+              <li><strong>Swedish Chainsaw</strong> <span>The pedal dimed into a mid-heavy amp</span></li>
+              <li><strong>Florida Scoop</strong> <span>Scooped, saggy, old-school</span></li>
+              <li><strong>Cannibal Grind</strong> <span>Thick low-mid brutality</span></li>
+              <li><strong>Technical Precision</strong> <span>Articulate, for fast riffing</span></li>
+            </ul>
+          </section>
+          <section class="genre" aria-labelledby="g-leads">
+            <h3 id="g-leads">Leads and ambient</h3>
+            <ul>
+              <li><strong>Altar Lead</strong> <span>Phased, swirling, plate reverb</span></li>
+              <li><strong>Singing Solo</strong> <span>Smooth sustain</span></li>
+              <li><strong>Cathedral Tremolo</strong> <span>A wall under a long dark reverb</span></li>
+              <li><strong>Void Drone</strong> <span>Fuzz, slow phaser, long hall</span></li>
+              <li><strong>Gothenburg Lead</strong> <span>Melodic, with a dotted-eighth echo</span></li>
+            </ul>
+          </section>
+          <section class="genre" aria-labelledby="g-clean">
+            <h3 id="g-clean">Clean and crunch</h3>
+            <ul>
+              <li><strong>Fade to Clean</strong> <span>Compressor, chorus, hall</span></li>
+              <li><strong>Frostbitten Arpeggio</strong> <span>Tape echo into a cathedral</span></li>
+              <li><strong>Iron Gallop</strong> <span>Classic heavy metal crunch</span></li>
+              <li><strong>Sabbath Sludge</strong> <span>Loose, saturated doom</span></li>
+            </ul>
+          </section>
+        </div>
+        <p class="note">Your own presets are saved as files, appear in the same menu, and can be copied to another Mac.</p>
+      </div>
+    </section>
+
+    <section class="section" id="rig" aria-labelledby="rig-title">
+      <div class="wrap">
+        <p class="eyebrow">The rest of the rig</p>
+        <h2 id="rig-title" class="title">Small things, done properly</h2>
+        <dl class="details">
+          <div>
+            <dt>Set your level in three seconds</dt>
+            <dd>Click CAL and strum as hard as you play. INPUT is set so your peaks land where the amp and the presets are voiced for, and it tells you when the guitar arrives clipped or too quiet.</dd>
+          </div>
+          <div>
+            <dt>Try a lower tuning without retuning</dt>
+            <dd>Transpose shifts the guitar by up to an octave either way, in semitones. It costs a few milliseconds of delay while it is shifting, and none at zero.</dd>
+          </div>
+          <div>
+            <dt>Tempo, tap and a click</dt>
+            <dd>The delay follows your host's tempo. Where there is none, set one, or tap it. The standalone app has a metronome.</dd>
+          </div>
+          <div>
+            <dt>Controls that say what they do</dt>
+            <dd>Every control reads in the unit it works in (ms, Hz, dB, inches), in the window and in the host's automation list. Hold the pointer over one for a line on what it does.</dd>
+          </div>
+          <div>
+            <dt>Changes without clicks</dt>
+            <dd>Another cabinet, a moved microphone or a loaded impulse response fades in over 50 ms. In an offline bounce the change lands where it is automated.</dd>
+          </div>
+          <div>
+            <dt>Any size you like</dt>
+            <dd>Drag the corner of the window, or go full screen. Everything is drawn in code, so it stays sharp.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <p class="eyebrow">Install</p>
+        <h2 id="install-title" class="title">Three steps</h2>
+        <ol class="steps">
+          <li>
+            <h3>Download the installer</h3>
+            <p>One <code>.pkg</code> file. It is signed with a Developer ID and notarized by Apple, so it opens like any other installer.</p>
+          </li>
+          <li>
+            <h3>Choose what you want</h3>
+            <p>The Audio Unit, the VST3 plug-in and the standalone app are separate tick boxes. Take all three or just one.</p>
+          </li>
+          <li>
+            <h3>Plug in</h3>
+            <p>Add Leviathan to a guitar track in your DAW, or open the app and play straight through your interface.</p>
+          </li>
+        </ol>
+        <div class="actions">
+          <a class="button button--primary" data-download href="https://github.com/denmanjohn-maker/Leviathan/releases/latest">Download for macOS</a>
+          <a class="quiet" href="https://github.com/denmanjohn-maker/Leviathan/blob/main/README.md#build">Or build it yourself</a>
+        </div>
+        <p class="fine">Needs macOS 10.15 or later, on Apple silicon or Intel. <code>Leviathan-uninstall.command</code>, on the same release page, removes everything again.</p>
+      </div>
+    </section>
+
+    <section class="section" id="questions" aria-labelledby="questions-title">
+      <div class="wrap wrap--narrow">
+        <p class="eyebrow">Questions</p>
+        <h2 id="questions-title" class="title">Before you download</h2>
+
+        <details>
+          <summary>Is it really free?</summary>
+          <p>Yes. Leviathan is free software under the GNU Affero General Public License, version 3 or later. There is no account, no licence key and no trial period, and the complete source code is on GitHub.</p>
+        </details>
+        <details>
+          <summary>What does it sound like?</summary>
+          <p>There are no audio demos on this page yet. It costs nothing and installs in a minute, so the honest answer is: play your own guitar through it and decide.</p>
+        </details>
+        <details>
+          <summary>Which hosts does it work in?</summary>
+          <p>Any host on macOS that loads Audio Units or VST3 plug-ins, and by itself as a standalone app. The Audio Unit is checked with Apple's validation tool on every change to the code. It has not been certified against a list of DAWs: if yours gives trouble, <a href="https://github.com/denmanjohn-maker/Leviathan/issues">open an issue</a>.</p>
+        </details>
+        <details>
+          <summary>Is there a Windows or Linux version?</summary>
+          <p>No. macOS is the only supported platform.</p>
+        </details>
+        <details>
+          <summary>Can I use my own impulse responses?</summary>
+          <p>Yes: WAV, AIFF or FLAC, in either cabinet slot, blended with the other if you like. Of a file longer than ten seconds, the first ten are used.</p>
+        </details>
+        <details>
+          <summary>Does it go online or collect anything?</summary>
+          <p>No. The plug-in makes no network connections and collects nothing. The one link in it, in the About box, opens the source code in your browser.</p>
+        </details>
+        <details>
+          <summary>How do I remove it?</summary>
+          <p>Run <code>Leviathan-uninstall.command</code> from the release page. It removes the Audio Unit, the VST3 plug-in and the app.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="closing" aria-labelledby="closing-title">
+      <div class="wrap">
+        <h2 id="closing-title" class="logo logo--closing">It goes to eleven</h2>
+        <p class="lead">Every dial on the amp does. Free, open source, and yours to take apart.</p>
+        <div class="actions">
+          <a class="button button--primary" data-download href="https://github.com/denmanjohn-maker/Leviathan/releases/latest">Download for macOS</a>
+          <a class="button button--steel" href="https://github.com/denmanjohn-maker/Leviathan">View source</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <nav aria-label="Project links">
+        <ul class="foot__links">
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan">Source</a></li>
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan/releases">Releases</a></li>
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan/blob/main/CHANGELOG.md">Changelog</a></li>
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan/issues">Issues</a></li>
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan/blob/main/LICENSE">License</a></li>
+          <li><a href="https://github.com/denmanjohn-maker/Leviathan/blob/main/THIRD-PARTY-NOTICES.md">Credits</a></li>
+        </ul>
+      </nav>
+      <p>Copyright © 2026 Leviathan Audio. Leviathan is free software under the GNU Affero General Public License, version 3 or later, and comes without any warranty.</p>
+      <p>Built with JUCE. The title typeface is UnifrakturMaguntia and the labels are set in Barlow Condensed, both under the SIL Open Font License. VST is a registered trademark of Steinberg Media Technologies GmbH. Mac, macOS and Audio Units are trademarks of Apple Inc.</p>
+      <p>More projects at <a href="https://jdtechprojects.net/">jdtechprojects.net</a>.</p>
+    </div>
+  </footer>
+</body>
+</html>
