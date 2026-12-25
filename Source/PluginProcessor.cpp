@@ -465,7 +465,10 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     chorus.prepare ((float) sampleRate);
     delay.prepare ((float) sampleRate);
     chorusWasOn = delayWasOn = false;
+    punchWasOn = eqWasOn = postPhaserWasOn = false;
+    onStandby = false;
     tuner.prepare (sampleRate);
+    tunerWasOn = tuning = false;
     click.prepare (sampleRate);
     clickWasOn = false;
 
@@ -484,6 +487,8 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     }
     cabFadeLength = juce::jmax (1, juce::roundToInt (0.05 * sampleRate));
     cabsCold = true;
+    cabsWereIn = false;   // the convolvers are new: there is nothing in them to run out
+    cabFlushLeft = 0;
 
     for (auto& slot : cabRes)
         for (auto& b : slot)
@@ -500,6 +505,7 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     work.setSize (2, maxBlock);
     cabB.setSize (2, maxBlock);
     cabFade.setSize (2, maxBlock);
+    cabSilent.setSize (2, maxBlock);
 
     // The convolver normalises each impulse response by its energy, which grows with the sample rate.
     rateTrim = (float) std::sqrt (48000.0 / sampleRate);
@@ -519,8 +525,11 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     const AmpSetup setup = ampSetup();
     for (auto& s : suppressors)
         s.rest (setup.suppressor);
-    prepareAmp ((int) raw ("os"), setup);
+    prepareAmp ((int) raw ("os"), setup, true);
     ampCold = true;
+    ampFade = 1.0f;
+    ampFadeDown = 1.0f / juce::jmax (1.0f, 0.003f * (float) sampleRate);
+    ampFadeUp = 1.0f / juce::jmax (1.0f, 0.010f * (float) sampleRate);
 
     refreshNow();
 }
@@ -545,6 +554,7 @@ LeviathanProcessor::AmpSetup LeviathanProcessor::ampSetup() const
     pp.rateHz = lev::Phaser::rateFromUnit (raw ("phaserRate"));
     pp.depth = raw ("phaserDepth");       pp.feedback = raw ("phaserFb");
     pp.mix = raw ("phaserMix");
+    s.phaserPre = s.phaserOn && ! s.phaserPost;
 
     auto& p = s.amp;
     p.gain = raw ("gain") / 11.0f;       p.bass = raw ("bass") / 11.0f;
@@ -586,7 +596,7 @@ bool LeviathanProcessor::sameSetup (const AmpSetup& a, const AmpSetup& b)
 // Sets the oversampled stages up for an oversampling factor and brings them to rest: every valve at the
 // operating point it holds with nothing played. Left as prepare() leaves them, they would start a long way from
 // it and the first block would carry a thump (it reached -6 dBFS in 0.1.0).
-void LeviathanProcessor::prepareAmp (int factorIndex, const AmpSetup& setup)
+void LeviathanProcessor::prepareAmp (int factorIndex, const AmpSetup& setup, bool sweepFromTheTop)
 {
     activeFactorIndex = factorIndex;
     const float osRate = (float) sampleRate * (float) (1 << factorIndex);
@@ -595,7 +605,7 @@ void LeviathanProcessor::prepareAmp (int factorIndex, const AmpSetup& setup)
     for (auto& o : overdrives)
         o.prepare (osRate);
     for (auto& ph : phaserPre)
-        ph.prepare (osRate);
+        ph.prepare (osRate, sweepFromTheTop ? 0.0f : ph.sweep());
     if (factorIndex > 0)
         oversamplers[(size_t) factorIndex - 1]->reset();
 
@@ -608,7 +618,7 @@ void LeviathanProcessor::prepareAmp (int factorIndex, const AmpSetup& setup)
 
         // What the pedals hand the amp with nothing played: nothing, but for a trace from the Chainsaw.
         float rest = setup.overdriveOn ? pedal.settle() : 0.0f;
-        if (setup.phaserOn && ! setup.phaserPost)
+        if (setup.phaserPre)
             rest = phaserPre[ch].settle (rest, setup.phaser);
         core.settle (rest, suppressors[ch].level());
 
@@ -616,6 +626,102 @@ void LeviathanProcessor::prepareAmp (int factorIndex, const AmpSetup& setup)
         pedal.update (setup.overdrive);
     }
     restSetup = setup;
+}
+
+//==============================================================================
+// The amp's switches, as the controls stand. With one input, Stereo is the one amp that Mono is: no change at all.
+LeviathanProcessor::AmpSwitches LeviathanProcessor::wantedSwitches (int numIn) const
+{
+    AmpSwitches w;
+    w.channel = (int) raw ("channel");
+    w.tube = (int) raw ("tube");
+    w.powerAmp = raw ("poweramp") > 0.5f;
+    w.odOn = raw ("punish") > 0.5f;
+    w.odVoice = (int) raw ("odVoice");
+    w.phaserPre = raw ("phaserOn") > 0.5f && raw ("phaserPos") < 0.5f;
+    w.routing = (int) raw ("routing");
+    if (w.routing == 1 && numIn != 2)
+        w.routing = 0;
+    return w;
+}
+
+// ...and as the amp is running with them, put into the settings a block goes by.
+void LeviathanProcessor::holdSwitches (AmpSetup& setup) const
+{
+    setup.amp.channel = live.channel;
+    setup.amp.tube = live.tube;
+    setup.amp.powerAmp = live.powerAmp;
+    setup.overdriveOn = live.odOn;
+    setup.overdrive.voice = live.odVoice;
+    setup.phaserPre = live.phaserPre;
+}
+
+// How many more samples the amp is to run as it is. While one of its switches waits to be taken, the amp's output
+// is fading out, and the chunk in which it reaches nothing is cut to end on that very sample: the next one starts
+// with the amp set up afresh.
+int LeviathanProcessor::samplesToAmpRestart (int numIn) const
+{
+    if (ampCold || wantedSwitches (numIn) == live)
+        return std::numeric_limits<int>::max();
+    return juce::jmax (1, (int) std::ceil (ampFade / ampFadeDown - 0.001f));
+}
+
+// The amp's output has faded out: the switches that were waiting are taken, and the amp is brought to rest for them.
+void LeviathanProcessor::restartAmp (const AmpSwitches& wanted, int numIn)
+{
+    const auto amps = [numIn] (int routing) { return routing == 1 && numIn == 2 ? 2 : 1; };
+    const bool secondAmpStarts = amps (wanted.routing) > amps (live.routing);
+    const bool leavesWide = live.routing == 2 && wanted.routing != 2;
+    live = wanted;
+
+    AmpSetup setup = ampSetup();
+    holdSwitches (setup);
+    if (secondAmpStarts)
+    {
+        // The second amp and everything in front of and behind it have stood still since the routing last left
+        // Stereo, holding whatever was sounding then.
+        transposers[1].reset();
+        suppressors[1].rest (setup.suppressor);
+        compressors[1].reset();
+        graphicEqs[1].reset();
+        punchLow[1].reset();
+        punchHigh[1].reset();
+        phaserPre[1].follow (phaserPre[0]);   // its sweep takes up beside the first amp's, as the two started out
+    }
+    if (leavesWide)
+        widener.reset();
+    prepareAmp (activeFactorIndex, setup);
+}
+
+// Audio thread, as the amp goes on standby: nothing is left standing. The amp is brought to rest and every pedal's
+// lines are emptied, so that coming off standby starts from silence, as a first block does. Left as they stood,
+// they played the end of whatever was sounding when the switch went down, echoes and reverb included, whenever the
+// amp next came off standby.
+void LeviathanProcessor::putToRest()
+{
+    const AmpSetup setup = ampSetup();
+    for (auto& s : suppressors)
+        s.rest (setup.suppressor);
+    prepareAmp ((int) raw ("os"), setup);
+    ampCold = true;   // the first block off standby takes the settings as they then are
+    ampFade = 1.0f;
+
+    for (size_t ch = 0; ch < 2; ++ch)
+    {
+        transposers[ch].reset();
+        compressors[ch].reset();
+        graphicEqs[ch].reset();
+        punchLow[ch].reset();
+        punchHigh[ch].reset();
+        phaserPost[ch].rest();
+    }
+    widener.reset();
+    chorus.reset();
+    delay.reset();
+    reverb.reset();
+    chorusWasOn = delayWasOn = reverbWasOn = false;
+    punchWasOn = eqWasOn = postPhaserWasOn = false;
+    cabsSwitchedOut();
 }
 
 lev::MicSetup LeviathanProcessor::micSetup (int slot) const
@@ -818,11 +924,58 @@ void LeviathanProcessor::runCab (int slot, float* const* io, int n, bool play)
         finishFade();
 }
 
-// What still sounds once the playing stops, with the settings as they are: the cabinet's impulse response, the
-// delay's repeats down to -60 dB and the reverb's decay. A host goes by this to know how long to keep rendering.
+// The cabinet section has been taken out, by IR BYPASS or by standby. Its filters are emptied on the spot. The
+// convolvers are not: clearing one is as much work as its impulse response is long (8 ms and more in one call for
+// a ten-second file at 192 kHz), so they are run on silence instead until what they hold has played out, unheard.
+// Left as they stood, they played the end of that moment when the section was next switched in.
+void LeviathanProcessor::cabsSwitchedOut()
+{
+    if (! cabsWereIn)
+        return;
+    cabsWereIn = false;
+    for (auto& slot : cabRes)
+        for (auto& b : slot)
+            b.reset();
+    loCutWasOn = hiCutWasOn = false;   // the cut filters start afresh when they are next used
+    cabFlushLeft = cabFlushLength();
+}
+
+// As many samples as the longer of the two impulse responses, and the convolvers' own blocks on top.
+int LeviathanProcessor::cabFlushLength() const
+{
+    const double seconds = (double) juce::jmax (cabSlots[0].seconds.load(), cabSlots[1].seconds.load()) + 0.05;
+    return (int) (seconds * sampleRate) + 4 * maxBlock;
+}
+
+void LeviathanProcessor::flushCabs (int n)
+{
+    float* const silent[2] = { cabSilent.getWritePointer (0), cabSilent.getWritePointer (1) };
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        juce::FloatVectorOperations::clear (silent[0], n);
+        juce::FloatVectorOperations::clear (silent[1], n);
+        runCab (slot, silent, n, true);
+    }
+    cabFlushLeft -= n;
+}
+
+// What still sounds once the playing stops, with the settings as they are: the phaser's feedback, the cabinet's
+// impulse response, the delay's repeats down to -60 dB and the reverb's decay. A host goes by this to know how long
+// to keep rendering.
 double LeviathanProcessor::getTailLengthSeconds() const
 {
+    if (bypassParam->get())
+        return 0.0;       // on standby the guitar passes as it came, and nothing in here rings on
+
     double tail = 0.25;   // the amp's own filters and supply, and the chorus's few milliseconds
+    if (raw ("phaserOn") > 0.5f)   // its feedback, wherever it stands in the chain
+    {
+        lev::Phaser::Params pp;
+        pp.stages = raw ("phaserStages") > 0.5f ? 8 : 4;
+        pp.depth = raw ("phaserDepth");
+        pp.feedback = raw ("phaserFb");
+        tail += lev::Phaser::tailSeconds (pp);
+    }
     if (raw ("irBypass") < 0.5f)
         tail += (double) juce::jmax (cabSlots[0].seconds.load(), cabSlots[1].seconds.load());
     if (raw ("delayOn") > 0.5f)
@@ -875,9 +1028,18 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     if (calibrating.load())   // also in standby
         measureCalibration (buffer, numIn);
+    tuning = tunerListening();
 
     if (bypassParam->get())
     {
+        if (! onStandby)
+        {
+            onStandby = true;
+            putToRest();
+        }
+        for (int left = total; left > 0 && cabFlushLeft > 0; left -= maxBlock)
+            flushCabs (juce::jmin (maxBlock, left));
+
         // On standby the meters still tell the truth. IN shows the guitar as the amp would get it, after INPUT, so
         // a calibration can be watched; OUT shows what leaves: the guitar as it came, or nothing while the tuner
         // mutes. Only the amp's own glow stays dark.
@@ -885,7 +1047,6 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         const float inPeak = lev::dbToGain (raw ("input")) * peakAsAmpGetsIt (buffer, two, (int) raw ("routing") != 1);
 
         // The tuner still works, hears a guitar on either input, and still mutes the output.
-        const bool tuning = tunerOn.load();
         if (tuning)
             tuner.push (buffer.getReadPointer (0), numIn == 2 ? buffer.getReadPointer (1) : nullptr, total);
         if (tuning && tunerMute.load())
@@ -910,9 +1071,10 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         return;
     }
 
-    for (int offset = 0; offset < total; offset += maxBlock)
+    onStandby = false;
+    for (int offset = 0, n = 0; offset < total; offset += n)
     {
-        const int n = juce::jmin (maxBlock, total - offset);
+        n = juce::jmin (maxBlock, total - offset, samplesToAmpRestart (numIn));
         work.copyFrom (0, 0, buffer, 0, offset, n);
         work.copyFrom (1, 0, buffer, numIn > 1 ? 1 : 0, offset, n);
 
@@ -950,6 +1112,17 @@ void LeviathanProcessor::addClick (juce::AudioBuffer<float>& buffer, int numOut)
     clickWasOn = on;
 }
 
+// Audio thread, once a block: whether the tuner is on. As it comes on it is told to start over, so that what it
+// heard while it was last open cannot turn up as its first reading.
+bool LeviathanProcessor::tunerListening()
+{
+    const bool on = tunerOn.load();
+    if (on && ! tunerWasOn)
+        tuner.startOver();
+    tunerWasOn = on;
+    return on;
+}
+
 void LeviathanProcessor::beginInputCalibration()
 {
     calPeak = 0.0f;
@@ -976,8 +1149,10 @@ LeviathanProcessor::Calibration LeviathanProcessor::finishInputCalibration()
     if (! calibrating.exchange (false))
         return Calibration::noSignal;
     const float peak = calPeak.load();
+    const bool clipped = calInputPeak.load() >= lev::dbToGain (-0.3f);   // the interface is overloading: no setting in here can undo that
     if (peak < lev::dbToGain (-50.0f))
-        return Calibration::noSignal;   // no guitar to go by
+        return clipped ? Calibration::clipping   // an input at full scale that the other cancelled on the way to the amp
+                       : Calibration::noSignal;  // no guitar to go by: INPUT stays as it was in both cases
 
     const float wanted = calibrationTargetDb - juce::Decibels::gainToDecibels (peak);
     if (auto* input = apvts.getParameter ("input"))
@@ -987,8 +1162,8 @@ LeviathanProcessor::Calibration LeviathanProcessor::finishInputCalibration()
         input->endChangeGesture();
     }
 
-    if (calInputPeak.load() >= lev::dbToGain (-0.3f))
-        return Calibration::clipping;   // the interface is overloading: no setting in here can undo that
+    if (clipped)
+        return Calibration::clipping;
     return wanted > 24.05f ? Calibration::tooQuiet : Calibration::done;
 }
 
@@ -1010,7 +1185,19 @@ void LeviathanProcessor::tapTempo (double nowMs)
 
 void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, int n)
 {
-    const int routing = (int) raw ("routing");                  // 0 mono, 1 stereo, 2 wide
+    // The amp's switches (channel, valves, the pedals in front, routing) as the amp is running with them. While
+    // they differ from the controls the amp goes on as it was and its output fades out; see AmpSwitches.
+    AmpSetup setup = ampSetup();
+    const AmpSwitches wanted = wantedSwitches (numIn);
+    if (ampCold)
+    {
+        live = wanted;   // nothing is sounding yet: straight to the settings as they are
+        ampFade = 1.0f;
+    }
+    const bool leaving = ! (wanted == live);
+    holdSwitches (setup);
+
+    const int routing = live.routing;                           // 0 mono, 1 stereo, 2 wide
     const int ampCh = (routing == 1 && numIn == 2) ? 2 : 1;
 
     if (ampCh == 1 && numIn == 2)
@@ -1034,7 +1221,6 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     if (inPeak >= 1.0f)
         inputClipped = true;
 
-    const bool tuning = tunerOn.load();
     if (tuning)   // with the routing on Stereo the two inputs are still apart here: the tuner hears them both
         tuner.push (io[0], ampCh == 2 ? io[1] : nullptr, n);
 
@@ -1050,7 +1236,6 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     // prepareToPlay left the suppressor and the oversampled stages at rest for the settings of that moment. A
     // first block that arrives with other settings, as when a host restores its session after prepareToPlay,
     // has them brought to rest again, and another oversampling factor has the stages set up again.
-    const AmpSetup setup = ampSetup();
     const int factorIndex = (int) raw ("os");
     if (ampCold && ! sameSetup (setup, restSetup))
     {
@@ -1071,13 +1256,16 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     gateReduction = reduction;
 
     float squeeze = 1.0f;
-    if (raw ("compOn") > 0.5f)
     {
         lev::Compressor::Params cp;
         cp.sustain = raw ("compSustain");     cp.attack = raw ("compAttack");
         cp.level = raw ("compLevel");         cp.blend = raw ("compBlend");
+        const bool on = raw ("compOn") > 0.5f;
         for (int ch = 0; ch < ampCh; ++ch)
-            squeeze = juce::jmin (squeeze, compressors[(size_t) ch].process (io[ch], n, cp));
+            if (on)
+                squeeze = juce::jmin (squeeze, compressors[(size_t) ch].process (io[ch], n, cp));
+            else
+                compressors[(size_t) ch].listen (io[ch], n, cp);   // switched off, it still follows the playing
     }
     compReduction = squeeze;
 
@@ -1085,7 +1273,8 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     const auto& p = setup.amp;
     const auto& op = setup.overdrive;
     const auto& pp = setup.phaser;
-    const bool odOn = setup.overdriveOn, phaserOn = setup.phaserOn, phaserPost_ = setup.phaserPost;
+    const bool odOn = setup.overdriveOn, phaserInFront = setup.phaserPre;
+    const bool phaserBehind = setup.phaserOn && setup.phaserPost;
 
     for (int ch = 0; ch < ampCh; ++ch)
     {
@@ -1110,7 +1299,7 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
             float x = d[i];
             if (odOn)
                 x = od.process (x);
-            if (phaserOn && ! phaserPost_)
+            if (phaserInFront)
                 x = ph.process (x, pp);
             d[i] = core.process (x, gate[i >> factorIndex]);
         }
@@ -1119,10 +1308,40 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     if (os != nullptr)
         os->processSamplesDown (block);
 
-    if (raw ("punch") > 0.5f)
+    // The amp's output fades out ahead of a change to one of its switches, and in again once it has been set up
+    // for them.
+    if (leaving || ampFade < 1.0f)
+    {
+        const float step = leaving ? -ampFadeDown : ampFadeUp;
+        for (int i = 0; i < n; ++i)
+        {
+            ampFade = juce::jlimit (0.0f, 1.0f, ampFade + step);
+            if (ampFade < 0.001f * ampFadeDown)
+                ampFade = 0.0f;
+            const float g = ampFade * ampFade * (3.0f - 2.0f * ampFade);
+            for (int ch = 0; ch < ampCh; ++ch)
+                io[ch][i] *= g;
+        }
+    }
+
+    // PUNCH and the equaliser hold a note in their filters. Switched off they are emptied, or they would let it out
+    // when they are next switched on.
+    if (const bool on = raw ("punch") > 0.5f; on)
+    {
         for (int ch = 0; ch < ampCh; ++ch)
             for (int i = 0; i < n; ++i)
                 io[ch][i] = punchHigh[(size_t) ch].process (punchLow[(size_t) ch].process (io[ch][i]));
+        punchWasOn = true;
+    }
+    else if (punchWasOn)
+    {
+        for (size_t ch = 0; ch < 2; ++ch)
+        {
+            punchLow[ch].reset();
+            punchHigh[ch].reset();
+        }
+        punchWasOn = false;
+    }
 
     if (raw ("eqOn") > 0.5f)
     {
@@ -1137,6 +1356,13 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
             for (int i = 0; i < n; ++i)
                 io[ch][i] = eq.process (io[ch][i]);
         }
+        eqWasOn = true;
+    }
+    else if (eqWasOn)
+    {
+        for (auto& eq : graphicEqs)
+            eq.reset();
+        eqWasOn = false;
     }
 
     if (ampCh == 1)
@@ -1180,11 +1406,20 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
         }
 
         applyCabFilters (io, n);
+        cabsWereIn = true;
     }
     else
     {
-        runCab (0, nullptr, 0, false);
-        runCab (1, nullptr, 0, false);
+        cabsSwitchedOut();
+        if (cabFlushLeft > 0)
+        {
+            flushCabs (n);   // what the cabinets were playing runs out, unheard
+        }
+        else
+        {
+            runCab (0, nullptr, 0, false);
+            runCab (1, nullptr, 0, false);
+        }
     }
     cabsCold = false;
 
@@ -1192,10 +1427,19 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
         widener.process (io[0], io[1], n);
 
     // --- Pedals after the cabinet
-    if (phaserOn && phaserPost_)
+    if (phaserBehind)
+    {
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < n; ++i)
                 io[ch][i] = phaserPost[(size_t) ch].process (io[ch][i], pp);
+        postPhaserWasOn = true;
+    }
+    else if (postPhaserWasOn)
+    {
+        for (auto& ph : phaserPost)
+            ph.rest();
+        postPhaserWasOn = false;
+    }
 
     // The chorus and the delay are not cut off when their footswitch goes up: they are asked for a mix of nothing,
     // fade out over their own smoothing (a fifth of a second at most) and only then come out of the chain. The
@@ -1264,6 +1508,9 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int numOut, 
     meterOut = juce::jmax (peak, meterOut.load() * meterDecay);
     if (peak >= 1.0f)
         outputClipped = true;
+
+    if (leaving && ampFade <= 0.0f)   // the amp's output has reached nothing: the next chunk plays the new settings
+        restartAmp (wanted, numIn);
 }
 
 // Low and high cut after the cabinet blend. Each is skipped altogether at its Off end; between settings the
@@ -1318,11 +1565,27 @@ void LeviathanProcessor::applyCabFilters (float* const* io, int n)
 }
 
 //==============================================================================
-int LeviathanProcessor::getNumPrograms() { return (int) presets().size(); }
+int LeviathanProcessor::getNumFactoryPresets() { return (int) presets().size(); }
+
+juce::String LeviathanProcessor::getFactoryPresetName (int index)
+{
+    return juce::isPositiveAndBelow (index, getNumFactoryPresets()) ? presets()[(size_t) index].name : juce::String();
+}
+
+// A VST3 host knows a program by its place in the list as a fraction of the list's length: JUCE's wrapper turns the
+// host's value v into program min (n - 1, int (v * n)) of n. With the six presets added since 0.1.0 in the list,
+// the value an automation lane written with 0.1.0 holds for program 12 would choose program 16. So in a VST3 host
+// the list stays the one 0.1.0 had, and whatever is added later is chosen in the plug-in's own menu, which lists
+// every preset in every format. An Audio Unit host knows a preset by its number and gets the whole list.
+int LeviathanProcessor::getNumPrograms()
+{
+    const int programsOf010 = 21;   // Default and twenty presets
+    return wrapperType == wrapperType_VST3 ? juce::jmin (programsOf010, getNumFactoryPresets()) : getNumFactoryPresets();
+}
 
 const juce::String LeviathanProcessor::getProgramName (int index)
 {
-    return juce::isPositiveAndBelow (index, getNumPrograms()) ? presets()[(size_t) index].name : juce::String();
+    return juce::isPositiveAndBelow (index, getNumPrograms()) ? getFactoryPresetName (index) : juce::String();
 }
 
 juce::String LeviathanProcessor::getProgramGenre (int index) const
@@ -1332,10 +1595,18 @@ juce::String LeviathanProcessor::getProgramGenre (int index) const
 
 void LeviathanProcessor::setCurrentProgram (int index)
 {
-    if (! juce::isPositiveAndBelow (index, getNumPrograms()))
+    if (juce::isPositiveAndBelow (index, getNumPrograms()))   // a host chooses from its own list
+        loadFactoryPreset (index);
+}
+
+void LeviathanProcessor::loadFactoryPreset (int index)
+{
+    if (! juce::isPositiveAndBelow (index, getNumFactoryPresets()))
         return;
 
     currentProgram = index;
+    if (index < getNumPrograms())
+        hostProgram = index;   // a preset the host has no number for leaves it with the last one it knows
     setCurrentUserPreset ({});
     resetToneParameters();
 
@@ -1510,6 +1781,7 @@ void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("irA", getUserIR (0).getFullPathName(), nullptr);
     state.setProperty ("irB", getUserIR (1).getFullPathName(), nullptr);
     state.setProperty ("program", currentProgram.load(), nullptr);
+    state.setProperty ("hostProgram", hostProgram.load(), nullptr);
     state.setProperty ("userPreset", getCurrentUserPreset(), nullptr);
     state.setProperty ("tempo", ownTempo.load(), nullptr);
     if (auto xml = state.createXml())
@@ -1524,24 +1796,53 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
         if (! state.isValid())
             return;
 
-        // A session saved by an earlier version knows nothing of the parameters added since: those take their
-        // defaults (which leave the sound as that version had it) instead of keeping whatever is set now.
+        // Before the state is handed over, every parameter is given a value in it that can be played. One whose
+        // value in the session is no number ("nan" in a damaged or hand-edited one) gets its default: no range
+        // limit takes a non-number out, and it would go on into the filters and the sound.
+        const auto fallback = [] (const juce::RangedAudioParameter& rp) { return rp.convertFrom0to1 (rp.getDefaultValue()); };
         juce::StringArray known;
-        for (const auto& child : state)
-            known.add (child.getProperty ("id").toString());
+        for (auto child : state)
+        {
+            const auto id = child.getProperty ("id").toString();
+            known.add (id);
+            if (auto* rp = apvts.getParameter (id))
+            {
+                const float value = rp->convertTo0to1 ((float) child.getProperty ("value", (double) fallback (*rp)));
+                if (! (value >= 0.0f && value <= 1.0f))
+                    child.setProperty ("value", fallback (*rp), nullptr);
+            }
+        }
 
-        // So does a parameter whose value in the session is no number ("nan" in a damaged or hand-edited one): no
-        // range limit takes that out, and it would go on into the filters and the sound.
-        apvts.replaceState (state);
+        // A session saved by an earlier version knows nothing of the parameters added since: those are given
+        // their defaults too (which leave the sound as that version had it) instead of keeping whatever is set now.
         for (auto* param : getParameters())
             if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
-            {
-                const float value = rp->getValue();
-                if (! known.contains (rp->getParameterID()) || ! (value >= 0.0f && value <= 1.0f))
-                    rp->setValueNotifyingHost (rp->getDefaultValue());
-            }
+                if (! known.contains (rp->getParameterID()))
+                {
+                    juce::ValueTree child ("PARAM");
+                    child.setProperty ("id", rp->getParameterID(), nullptr);
+                    child.setProperty ("value", fallback (*rp), nullptr);
+                    state.appendChild (child, nullptr);
+                }
 
-        currentProgram = juce::jlimit (0, getNumPrograms() - 1, (int) state.getProperty ("program", 0));
+        // Only now does it reach the parameters. Put right afterwards instead, as it used to be, a non-number was
+        // there for the audio thread to read until the next line had run.
+        apvts.replaceState (state);
+
+        currentProgram = juce::jlimit (0, getNumFactoryPresets() - 1, (int) state.getProperty ("program", 0));
+
+        // The host is told the session's preset is current where it has a number for it. Where it has none (one
+        // of the newer presets in a VST3 host), what it was last told comes back with the session: a host that
+        // sends that program again after restoring is then not answered by loading it over the session.
+        if (currentProgram.load() < getNumPrograms())
+        {
+            hostProgram = currentProgram.load();
+        }
+        else
+        {
+            const int told = (int) state.getProperty ("hostProgram", 0);
+            hostProgram = juce::isPositiveAndBelow (told, getNumPrograms()) ? told : 0;
+        }
         setCurrentUserPreset (state.getProperty ("userPreset").toString());
         setTempo ((float) (double) state.getProperty ("tempo", 120.0));
         ++presetStamp;

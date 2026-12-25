@@ -28,7 +28,8 @@ public:
 };
 
 //==============================================================================
-// The tempo read-out: drag it up or down, roll the wheel over it, or double-click to type a tempo.
+// The tempo read-out: drag it up or down, roll the wheel over it, or double-click to type a tempo. From the
+// keyboard: the arrow keys move it a beat a minute at a time, and Return opens it for typing.
 class TempoBox final : public juce::Label
 {
 public:
@@ -37,6 +38,9 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+    void focusGained (FocusChangeType) override;
+    void focusLost (FocusChangeType) override;
 
     void show (float bpm);                       // what to display, unless it is being typed into
     std::function<void (float)> onTempo;         // the player asked for this tempo

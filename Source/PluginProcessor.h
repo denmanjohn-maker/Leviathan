@@ -31,11 +31,19 @@ public:
     double getTailLengthSeconds() const override;   // what rings on with the settings as they are
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
 
+    // Programs, as the host sees them: the factory presets. In a VST3 host the list stays the one 0.1.0 had (see
+    // getNumPrograms); the presets added since are chosen in the plug-in's own menu there.
     int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram.load(); }
+    int getCurrentProgram() override { return hostProgram.load(); }
     void setCurrentProgram (int) override;
     const juce::String getProgramName (int) override;
     void changeProgramName (int, const juce::String&) override {}
+
+    // The factory presets, all of them, each under the number a session stores.
+    static int getNumFactoryPresets();
+    static juce::String getFactoryPresetName (int);
+    int getCurrentFactoryPreset() const { return currentProgram.load(); }
+    void loadFactoryPreset (int);
     juce::String getProgramGenre (int) const;   // section heading for the preset menu; empty for none
     float getProgramTrimDb (int) const;         // the level trim built into a factory preset
 
@@ -108,7 +116,8 @@ public:
         noSignal,    // nothing was played (or no calibration was running): INPUT stays as it was
         done,        // INPUT is set and the hardest strum now peaks at the target
         tooQuiet,    // INPUT is at the top of its range and the strum still falls short: more gain is needed at the interface
-        clipping     // an input reached full scale: INPUT is set, but the interface has to come down first
+        clipping     // an input reached full scale: the interface has to come down first. INPUT is set all the same,
+                     // unless nothing reached the amp to set it by (two inputs that cancel with the routing on Mono or Wide)
     };
     void beginInputCalibration();
     void cancelInputCalibration()   { calibrating = false; }
@@ -127,6 +136,8 @@ private:
     void resetToneParameters();
     void processChunk (float* const* io, int numIn, int numOut, int n);
     void applyCabFilters (float* const* io, int n);
+    void putToRest();                 // audio thread, as the amp goes on standby
+    bool tunerListening();            // audio thread: whether the tuner is on, starting it over as it comes on
     void measureCalibration (const juce::AudioBuffer<float>&, int numIn);
 
     // One cabinet slot: the convolver that is playing and a spare. A new cabinet (another model, a moved microphone,
@@ -158,12 +169,16 @@ private:
     bool buildSpareCab (int slot);
     void buildCab (int slot, juce::dsp::Convolution&);   // with cabBuildLock held
     void runCab (int slot, float* const* io, int n, bool play);
+    void cabsSwitchedOut();           // audio thread: IR BYPASS or standby has taken the cabinet section out
+    void flushCabs (int n);           // ...after which the convolvers run on silence until they are empty
+    int cabFlushLength() const;
     void addClick (juce::AudioBuffer<float>&, int numOut);
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::AudioParameterBool* bypassParam = nullptr;
     void setCurrentUserPreset (const juce::String&);
-    std::atomic<int> currentProgram { 0 };
+    std::atomic<int> currentProgram { 0 };  // the factory preset last chosen
+    std::atomic<int> hostProgram { 0 };     // ...and the last of them the host has in its list: what it is told is current
     juce::CriticalSection presetNameLock;   // a host may save or restore its session on a thread of its own
     juce::String currentUserPreset;         // guarded by presetNameLock
     std::atomic<int> presetStamp { 0 };
@@ -182,6 +197,9 @@ private:
     std::array<lev::Phaser, 2> phaserPre, phaserPost;   // before the amp (oversampled) / after the cabinet
     lev::Reverb reverb;
     bool reverbWasOn = false;
+    // Audio thread: which of the sections that are skipped while switched off ran in the last block. One that goes
+    // off is emptied there and then: left as it stood, it played the end of that moment when it next came on.
+    bool punchWasOn = false, eqWasOn = false, postPhaserWasOn = false, onStandby = false, tunerWasOn = false, tuning = false;
     std::array<lev::Transposer, 2> transposers;
     std::array<lev::Compressor, 2> compressors;
     std::array<lev::GraphicEq, 2> graphicEqs;
@@ -201,12 +219,38 @@ private:
         lev::Phaser::Params phaser;
         lev::Suppressor::Params suppressor;   // not oversampled, but its gate reaches into the amp
         bool overdriveOn = false, phaserOn = false, phaserPost = false;
+        bool phaserPre = false;               // the phaser is on and in front of the amp
     };
     AmpSetup ampSetup() const;
     static bool sameSetup (const AmpSetup&, const AmpSetup&);
-    void prepareAmp (int factorIndex, const AmpSetup&);   // sets those stages up and brings them to rest
+    // Sets those stages up and brings them to rest. The phaser in front keeps its place in its sweep unless told to
+    // start it from the top.
+    void prepareAmp (int factorIndex, const AmpSetup&, bool sweepFromTheTop = false);
     AmpSetup restSetup;                                   // the settings they were last brought to rest with
     bool ampCold = true;                                  // audio thread: no block has run since prepareToPlay
+
+    // The switches that cannot be thrown under a sounding amp without a jump: each of them moves the level the
+    // valves rest at, or brings in stages that have stood still. A change to one is not taken at once. The amp's
+    // output is faded out (3 ms), the amp is set up afresh and at rest for the new settings, and faded in again
+    // (10 ms): silent with nothing played, a short dip under a note.
+    struct AmpSwitches
+    {
+        int channel = 2, tube = 0, odVoice = 0, routing = 0;
+        bool powerAmp = true, odOn = false, phaserPre = false;
+
+        bool operator== (const AmpSwitches& o) const
+        {
+            return channel == o.channel && routing == o.routing && phaserPre == o.phaserPre
+                && powerAmp == o.powerAmp && (! powerAmp || tube == o.tube)     // the valves of a power amp that is out
+                && odOn == o.odOn && (! odOn || odVoice == o.odVoice);          // and the voice of a pedal that is off wait
+        }
+    };
+    AmpSwitches wantedSwitches (int numIn) const;         // as the controls stand
+    void holdSwitches (AmpSetup&) const;                  // ...and as the amp is running: `live` put into a setup
+    int samplesToAmpRestart (int numIn) const;
+    void restartAmp (const AmpSwitches&, int numIn);
+    AmpSwitches live;                                     // audio thread: what the amp is running with
+    float ampFade = 1.0f, ampFadeDown = 0.01f, ampFadeUp = 0.002f;   // the gain on the amp's output, and its steps a sample
 
     juce::dsp::ConvolutionMessageQueue cabQueue;          // one loader thread for all four convolvers; declared before them
     std::array<CabSlot, 2> cabSlots { CabSlot (cabQueue), CabSlot (cabQueue) };
@@ -215,10 +259,12 @@ private:
     juce::dsp::ProcessSpec cabSpec { 48000.0, 512, 2 };   // guarded by cabBuildLock
     int cabFadeLength = 2400;                             // 50 ms
     bool cabsCold = true;                                 // audio thread: nothing has been played since prepareToPlay
+    bool cabsWereIn = false;                              // audio thread: the cabinet section ran in the last block
+    int cabFlushLeft = 0;                                 // audio thread: samples of silence the convolvers are still to be given
     std::array<std::array<lev::Biquad, 2>, 2> cabRes;     // [slot][channel]
     std::array<lev::Biquad, 2> punchLow, punchHigh;
     lev::Widener widener;
-    juce::AudioBuffer<float> work, cabB, cabFade;
+    juce::AudioBuffer<float> work, cabB, cabFade, cabSilent;
     juce::SmoothedValue<float> inGain, outGain, cabLevel, cabMix, cabPolarity;
     std::array<lev::CutFilter, 2> cabLoCut, cabHiCut;     // per channel
     bool loCutWasOn = false, hiCutWasOn = false;

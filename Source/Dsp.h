@@ -133,7 +133,7 @@ public:
     void prepare (float sampleRate)
     {
         fs = sampleRate;
-        for (auto* f : { &inHp, &c1, &c2, &c3, &l2, &l4, &xfHp })
+        for (auto* f : { &inHp, &c1, &c2, &c3, &l2, &l4, &xfHp, &lineHp })
             f->reset();
         for (auto* b : { &snarlEq, &bassEq, &midEq, &trebleEq, &presEq, &depthEq, &tubeEq1, &tubeEq2, &xfLp })
             b->reset();
@@ -217,6 +217,7 @@ public:
 
         xfHp.setCutoff (fs, 35.0f);
         xfLp.lowpass (fs, 9500.0f, 0.6f);
+        lineHp.setCutoff (fs, 10.0f);
     }
 
     // `gate` is the noise suppressor's gain, applied here after the preamp where the hiss is.
@@ -259,8 +260,11 @@ public:
         // --- Tone stack
         x = trebleEq.process (midEq.process (bassEq.process (x))) * 0.5f;
 
+        // With the power amp out, the preamp leaves through a coupling capacitor, as it reaches the power amp's
+        // transformer otherwise. Without one the bias of the Lead channel's last valve went out as it was: a
+        // constant offset of -32 dBFS on the output, and a thump whenever it came or went.
         if (! prm.powerAmp)
-            return x * channelTrim;
+            return lineHp.hp (x) * channelTrim;
 
         // --- Power amp
         x = presEq.process (depthEq.process (x * masterSm));
@@ -292,7 +296,10 @@ public:
         float x = (prm.channel == 0 ? 2.6f : 1.0f) * (float) l4.z * gate;
         x = trebleEq.settle (midEq.settle (bassEq.settle (x))) * 0.5f;
         if (! prm.powerAmp)
+        {
+            lineHp.z = (double) x;   // the capacitor on the way out holds what is left
             return;
+        }
 
         x = presEq.settle (depthEq.settle (x * masterSm));
         x = std::tanh (x * 0.9f) * powerDrive;
@@ -333,7 +340,7 @@ private:
 
     AmpParams prm;
     float fs = 48000.0f;
-    OnePole inHp, c1, c2, c3, l2, l4, xfHp;
+    OnePole inHp, c1, c2, c3, l2, l4, xfHp, lineHp;
     Biquad snarlEq, bassEq, midEq, trebleEq, presEq, depthEq, tubeEq1, tubeEq2, xfLp;
     float gainTarget = 1.0f, masterTarget = 1.0f, gainSm = -1.0f, masterSm = -1.0f, smooth = 1.0f;
     float powerDrive = 1.0f, crossover = 0.0f, headroom = 1.0f, knee = 2.0f;
@@ -537,6 +544,10 @@ public:
         buf.assign ((size_t) (fs * 0.05f) + 8, 0.0f);
         pos = 0; phase = 0.0f;
     }
+
+    // Empties the line: for when the routing leaves Wide. Left full, it played the last fiftieth of a second of
+    // that moment on the right whenever the routing next came back.
+    void reset() { std::fill (buf.begin(), buf.end(), 0.0f); }
 
     void process (const float* in, float* out, int n)
     {

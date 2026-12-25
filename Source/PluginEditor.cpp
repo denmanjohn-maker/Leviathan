@@ -472,7 +472,8 @@ void TempoBox::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat().reduced (0.5f);
     g.setColour (findColour (juce::ComboBox::backgroundColourId));
     g.fillRoundedRectangle (r, 3.0f);
-    g.setColour (findColour (juce::ComboBox::outlineColourId));
+    g.setColour (hasKeyboardFocus (false) && isEnabled() ? juce::Colours::white.withAlpha (0.85f)   // shows where the keys go
+                                                         : findColour (juce::ComboBox::outlineColourId));
     g.drawRoundedRectangle (r, 3.0f, 1.0f);
     if (! isBeingEdited())
     {
@@ -498,6 +499,37 @@ void TempoBox::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDe
 {
     if (isEnabled() && ! isBeingEdited() && onTempo && ! juce::approximatelyEqual (wheel.deltaY, 0.0f))
         onTempo (std::round (shown) + (wheel.deltaY > 0.0f ? 1.0f : -1.0f));
+}
+
+// A label that opens on a double click takes the keyboard focus but does nothing with it: tabbed to, the tempo
+// could not be set at all without a mouse.
+bool TempoBox::keyPressed (const juce::KeyPress& key)
+{
+    if (! isEnabled() || isBeingEdited())
+        return false;
+    if (key == juce::KeyPress::returnKey)
+    {
+        showEditor();
+        return true;
+    }
+    const bool up = key == juce::KeyPress::upKey, down = key == juce::KeyPress::downKey;
+    if ((up || down) && onTempo)
+    {
+        onTempo (std::round (shown) + (up ? 1.0f : -1.0f));
+        return true;
+    }
+    return false;
+}
+
+void TempoBox::focusGained (FocusChangeType cause)
+{
+    juce::Label::focusGained (cause);
+    repaint();
+}
+
+void TempoBox::focusLost (FocusChangeType)
+{
+    repaint();
 }
 
 //==============================================================================
@@ -797,7 +829,7 @@ const std::vector<TipText>& tipTexts()
         { "save", "Save preset", "Saves the current settings as a preset of your own." },
         { "tuner", "Tuner", "Chromatic tuner. The output is muted while it is open, unless you switch that off in its corner." },
         { "transpose", "", "Shifts the guitar by semitones, to try another tuning without retuning." },
-        { "tempo", "Tempo", "Sets the synced delay and the click. Drag it, roll the wheel over it, or double-click to type." },
+        { "tempo", "Tempo", "Sets the synced delay and the click. Drag it, roll the wheel over it, or double-click to type. From the keyboard: arrow keys, or Return to type." },
         { "tap", "Tap tempo", "Tap in time to set the tempo." },
         { "click", "Click", "A metronome at this tempo, for playing along in the standalone app." },
         { "cal", "Calibrate input", "Click, then strum as hard as you play for three seconds. INPUT is set so your peaks reach -12 dB, the level the amp and the presets are voiced for." },
@@ -1246,16 +1278,18 @@ void AmpPanel::rebuildPresetMenu()
 
     // Programs keep the numbers they were released with, so newer presets sit at the end of the processor's list
     // whatever their genre. The menu gathers each genre under one heading, in the order the genres first appear.
+    // Every factory preset is listed, also those a VST3 host has no program number for.
+    const int numPresets = LeviathanProcessor::getNumFactoryPresets();
     juce::StringArray genres;
-    for (int i = 0; i < proc.getNumPrograms(); ++i)
+    for (int i = 0; i < numPresets; ++i)
         genres.addIfNotAlreadyThere (proc.getProgramGenre (i));
     for (const auto& genre : genres)
     {
         if (genre.isNotEmpty())
             presetBox.addSectionHeading (genre.toUpperCase());
-        for (int i = 0; i < proc.getNumPrograms(); ++i)
+        for (int i = 0; i < numPresets; ++i)
             if (proc.getProgramGenre (i) == genre)
-                presetBox.addItem (proc.getProgramName (i), i + 1);
+                presetBox.addItem (LeviathanProcessor::getFactoryPresetName (i), i + 1);
     }
     if (! userPresets.isEmpty())
     {
@@ -1271,7 +1305,7 @@ void AmpPanel::rebuildPresetMenu()
     presetBox.addItem ("Show preset folder", 5002);
 
     const int user = userPresets.indexOf (current);
-    presetBox.setSelectedId (user >= 0 ? 1000 + user : proc.getCurrentProgram() + 1, juce::dontSendNotification);
+    presetBox.setSelectedId (user >= 0 ? 1000 + user : proc.getCurrentFactoryPreset() + 1, juce::dontSendNotification);
 }
 
 void AmpPanel::presetChosen()
@@ -1293,7 +1327,7 @@ void AmpPanel::presetChosen()
     else if (id >= 1000)
         proc.loadUserPreset (userPresets[id - 1000]);
     else if (id > 0)
-        proc.setCurrentProgram (id - 1);
+        proc.loadFactoryPreset (id - 1);
 
     rebuildPresetMenu();
     refreshIRButtons();
@@ -1322,6 +1356,8 @@ void AmpPanel::promptSavePreset()
 
 void AmpPanel::showTuner (bool on)
 {
+    if (on && ! proc.tunerOn.load())
+        proc.tuner.forget();   // nothing queued or gathered while it was last open is read again
     proc.tunerOn = on;
     tunerButton.setToggleState (on, juce::dontSendNotification);
     tunerDisplay->setVisible (on);

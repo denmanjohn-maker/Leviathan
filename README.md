@@ -124,7 +124,8 @@ The microphone at its default setting (Dynamic, 30 %, 1.2 in) gives the cabinets
   retuning. It adds between 3 and 30 ms of delay while it is shifting, and none at 0.
 - **Tempo, Tap.** The delay's note values follow the host's tempo. Where there is none, which is always the case
   in the standalone app, they follow the TEMPO box (40 to 300 BPM): drag it, roll the wheel over it,
-  double-click to type, or tap. It is saved with the session and presets leave it alone.
+  double-click to type, or tap. From the keyboard, the arrow keys move it and Return opens it for typing. It is
+  saved with the session and presets leave it alone.
 - **Click** is a metronome at that tempo, in the standalone app only, and always off when the app starts.
 - **Meters.** IN shows the guitar after INPUT, OUT what leaves the plug-in. The last two lamps mean clipping.
 - **CAL** sets INPUT for your guitar and interface: click it, then strum as hard as you play for three seconds.
@@ -167,6 +168,11 @@ changing preset does not change the volume.
 | Clean & crunch | Frostbitten Arpeggio | Black metal interludes | Clean channel into tape echo and a cathedral; condenser six inches back |
 | Clean & crunch | Iron Gallop | Iron Maiden, classic heavy metal | Crunch channel, EL34, a ribbon blended under the dynamic mic |
 | Clean & crunch | Sabbath Sludge | Black Sabbath, sludge and doom | Crunch channel with Mod, KT88, sag; ribbon towards the edge |
+
+**In a VST3 host.** Where a host shows a program list of its own, that list has Default and the twenty presets
+of 0.1.0. A VST3 host stores a program as a position along the list, so a longer list would make the Program
+automation of a 0.1.0 session choose other presets. The six presets added in 1.0.0 are chosen in Leviathan's own
+preset menu, which lists every preset in every format. An Audio Unit host lists all of them.
 
 **Your own presets.** SAVE, or "Save preset as..." at the end of the preset menu, stores the current settings
 as a `.levpreset` file in `~/Library/Audio/Presets/Leviathan Audio/Leviathan`. They appear in the menu after
@@ -257,10 +263,12 @@ response and aliasing, phaser notch count, equaliser bands, chorus, delay times 
 the microphone model and cut filters, cabinet loading (in place for the first block, automated offline, faded in
 without a step), the tail length reported to the host, the tuner and the transposer, tap tempo and click timing,
 input calibration, user presets, and the loudness and peak level of every factory preset. It checks that audio
-starts in silence with every preset (no thump from the amp finding its feet), that the amp stays steady with
+starts in silence with every preset (no thump from the amp finding its feet), that every switch on the audio
+path makes no sound when it is thrown with nothing played, that the amp stays steady with
 nothing played at oversampled rates up to 1.5 MHz, that the default microphone reproduces the cabinet formula
-of 0.1.0, that a 0.1.0 session loads with the newer controls at their defaults, and that the parameters and the
-factory presets keep the order hosts and sessions saw in 0.1.0.
+of 0.1.0, that a 0.1.0 session loads with the newer controls at their defaults, that the parameters and the
+factory presets keep the order hosts and sessions saw in 0.1.0, and that the value a VST3 host stored for each
+program of 0.1.0 still chooses it.
 
 **`notices`** compares `LICENSES/` with the copies in the JUCE checkout the build uses, and fails when JUCE moves
 to a version `THIRD-PARTY-NOTICES.md` does not name.

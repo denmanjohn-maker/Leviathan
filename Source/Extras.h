@@ -6,6 +6,7 @@
 #pragma once
 
 #include "Dsp.h"
+#include <limits>
 #include <vector>
 
 namespace lev
@@ -41,26 +42,20 @@ public:
     };
 
     void prepare (float sampleRate) { fs = sampleRate; reduction = 0.0f; }
+    void reset() { reduction = 0.0f; }
 
     static float attackMs (float v) { return 0.5f * std::pow (100.0f, v); }
 
     // Returns the lowest gain applied in the block (for the meter).
     float process (float* x, int n, const Params& p)
     {
-        const float thresh = -14.0f - 34.0f * p.sustain, slope = 0.75f, knee = 8.0f;   // 4:1
-        const float makeup = dbToGain (-thresh * slope * 0.55f), out = dbToGain ((p.level - 0.5f) * 24.0f);
-        const float att = 1.0f - std::exp (-1.0f / (attackMs (p.attack) * 0.001f * fs));
-        const float rel = 1.0f - std::exp (-1.0f / (0.12f * fs));
+        const Law law (p, fs);
+        const float makeup = dbToGain (-law.thresh * Law::slope * 0.55f), out = dbToGain ((p.level - 0.5f) * 24.0f);
         float deepest = 0.0f;
 
         for (int i = 0; i < n; ++i)
         {
-            const float over = 20.0f * std::log10 (std::abs (x[i]) + 1.0e-9f) - thresh;
-            float want = 0.0f;
-            if (over >= knee * 0.5f)       want = over * slope;
-            else if (over > -knee * 0.5f)  want = slope * (over + knee * 0.5f) * (over + knee * 0.5f) / (2.0f * knee);
-
-            reduction += (want - reduction) * (want > reduction ? att : rel);
+            follow (law, x[i]);
             deepest = juce::jmax (deepest, reduction);
             const float wet = x[i] * dbToGain (-reduction) * makeup;
             x[i] = (x[i] + p.blend * (wet - x[i])) * out;
@@ -68,7 +63,46 @@ public:
         return dbToGain (-deepest);
     }
 
+    // While the pedal is switched off it goes on listening and changes nothing. Its gain goes by what comes in and
+    // not by what it puts out, so stepped on it is where it would be had it been on all along. Left where it last
+    // stood, it came back holding the guitar down for a chord played long before, for as long as its release; and
+    // started from nothing it would let the whole make-up gain through for an attack's length.
+    void listen (const float* x, int n, const Params& p)
+    {
+        const Law law (p, fs);
+        for (int i = 0; i < n; ++i)
+            follow (law, x[i]);
+    }
+
 private:
+    // Soft-knee 4:1 above a threshold the SUSTAIN knob sets, with the knob's attack and a fixed 120 ms release.
+    struct Law
+    {
+        static constexpr float slope = 0.75f, knee = 8.0f;
+
+        Law (const Params& p, float sampleRate)
+            : thresh (-14.0f - 34.0f * p.sustain),
+              att (1.0f - std::exp (-1.0f / (attackMs (p.attack) * 0.001f * sampleRate))),
+              rel (1.0f - std::exp (-1.0f / (0.12f * sampleRate))) {}
+
+        // The gain reduction, in dB, that a sample of this size asks for.
+        float wanted (float size) const
+        {
+            const float over = 20.0f * std::log10 (size + 1.0e-9f) - thresh;
+            if (over >= knee * 0.5f)       return over * slope;
+            if (over > -knee * 0.5f)       return slope * (over + knee * 0.5f) * (over + knee * 0.5f) / (2.0f * knee);
+            return 0.0f;
+        }
+
+        float thresh, att, rel;
+    };
+
+    void follow (const Law& law, float x)
+    {
+        const float want = law.wanted (std::abs (x));
+        reduction += (want - reduction) * (want > reduction ? law.att : law.rel);
+    }
+
     float fs = 48000.0f, reduction = 0.0f;   // dB
 };
 
@@ -87,6 +121,13 @@ public:
     void prepare (float sampleRate)
     {
         fs = sampleRate;
+        reset();
+    }
+
+    // Empties the bands: for when the pedal is switched off. A raised band holds a note for a tenth of a second,
+    // and left as it stood it let that out whenever the pedal was next switched on.
+    void reset()
+    {
         for (auto& b : bands) b.reset();
     }
 
@@ -227,11 +268,15 @@ public:
             lp[c].reset(); hp[c].reset();
         }
         w = 0; current = -1.0f; lfo = 0.0f; mixSm = 0.0f;
+        written = (int) buf[0].size();   // all of it is silence, and may be read
     }
 
+    // Forgets the repeats without wiping the lines: what they hold is marked as not to be read again, and they fill
+    // with new sound from here on. At 192 kHz the lines are 8 MB, and clearing them cost the one audio callback in
+    // which a footswitch's fade ends a third of a millisecond and more: as long as a 64-sample callback lasts.
     void reset()
     {
-        for (auto& b : buf) std::fill (b.begin(), b.end(), 0.0f);
+        written = 0;
         for (auto& f : lp) f.reset();
         for (auto& f : hp) f.reset();
         current = -1.0f;
@@ -271,9 +316,10 @@ public:
             d = juce::jmax (4.0f, d);
 
             float out[2];
+            const bool readable = (float) written >= d + 3.0f;   // the four samples a read takes are all from after the last reset
             for (size_t c = 0; c < 2; ++c)
             {
-                out[c] = hp[c].hp (lp[c].lp (readRing (buf[c], w, d)));
+                out[c] = hp[c].hp (lp[c].lp (readable ? readRing (buf[c], w, d) : 0.0f));
                 if (isTape)
                     out[c] = std::tanh (out[c] * 1.3f) * 0.77f;
             }
@@ -290,6 +336,8 @@ public:
                 buf[1][(size_t) w] = inR + fb * out[1];
             }
             w = (w + 1) & mask;
+            if (written <= mask)
+                ++written;
 
             left[s] = inL + mixSm * out[0];
             right[s] = inR + mixSm * out[1];
@@ -301,6 +349,7 @@ private:
     std::array<OnePole, 2> lp, hp;
     float fs = 48000.0f, current = -1.0f, lfo = 0.0f, mixSm = 0.0f;
     int w = 0;
+    int written = 0;   // samples put into the lines since the last reset, up to their length: older ones are not read
 };
 
 //==============================================================================
@@ -324,11 +373,19 @@ public:
         // sample, one search at 192 kHz compared sixteen times as many samples as at 48 kHz, all in a single call.
         thin = juce::jmax (1, juce::roundToInt (fs / 48000.0f));
         scratch.assign ((size_t) span / 2 + 4, 0.0f);
-        searchCost = 0;
-        w = 0; fadeLeft = 0;
         stale = true;
         setSemitones (semitones);
-        delay = floorDelay();
+        reset();
+    }
+
+    // Empties the line and starts the read point over, as prepare() leaves them, without allocating: for a
+    // transposer that has stood still while the amp ran in mono, and still holds the guitar of that moment.
+    void reset()
+    {
+        std::fill (buf.begin(), buf.end(), 0.0f);
+        searchCost = 0;
+        w = 0; fadeLeft = 0;
+        delay = oldDelay = floorDelay();
     }
 
     void setSemitones (int s)
@@ -547,6 +604,36 @@ public:
         detector.prepare (rate);
         std::fill (history.begin(), history.end(), 0.0f);
         fresh = 0;
+        broken = false;
+    }
+
+    // Audio thread, as the tuner is switched on: nothing it heard while it was last open is carried over. The
+    // filters start again here, and the next sample goes into the queue behind a break mark, at which poll() throws
+    // away what it had gathered. Without that the first reading after opening the tuner could be the note of the
+    // last time.
+    void startOver()
+    {
+        const juce::SpinLock::ScopedTryLockType sl (writeLock);
+        if (! sl.isLocked())
+            return;   // prepare() is at work, and leaves everything clean itself
+        for (auto& f : aa) f.reset();
+        heard = { 0.0f, 0.0f };
+        listening = 0;
+        phase = 0;
+        broken = true;
+    }
+
+    // Message thread, as the tuner is opened: the same from the reading side, for a poll() that comes before the
+    // audio thread has run its next block. What is still queued from the last time goes too.
+    void forget()
+    {
+        const juce::ScopedLock reading (readLock);
+        {
+            const auto stale = fifo.read (fifo.getNumReady());
+            juce::ignoreUnused (stale);
+        }
+        std::fill (history.begin(), history.end(), 0.0f);
+        fresh = 0;
     }
 
     // Audio thread. With a second input the tuner listens to the louder of the two, and changes over only once the
@@ -576,9 +663,23 @@ public:
             if (++phase >= factor)
             {
                 phase = 0;
-                const auto scope = fifo.write (1);
-                if (scope.blockSize1 > 0)
-                    ring[(size_t) scope.startIndex1] = v;
+                // A sample that does not follow on to the one before it takes a break mark with it: one more place.
+                const int places = broken ? 2 : 1;
+                if (fifo.getFreeSpace() < places)
+                {
+                    broken = true;   // full: nobody has read it for two thirds of a second, and this sample is lost
+                    continue;        // (poll() throws a full queue away, so nothing this old is ever read)
+                }
+                const auto scope = fifo.write (places);
+                const auto put = [this, &scope] (int index, float value)
+                {
+                    ring[(size_t) (index < scope.blockSize1 ? scope.startIndex1 + index
+                                                             : scope.startIndex2 + index - scope.blockSize1)] = value;
+                };
+                if (broken)
+                    put (0, breakMark());
+                put (places - 1, std::isfinite (v) ? v : 0.0f);   // nothing but a mark is ever a non-number in the queue
+                broken = false;
             }
         }
         return true;
@@ -589,17 +690,42 @@ public:
     bool poll (PitchResult& result)
     {
         const juce::ScopedLock reading (readLock);
-        int ready = fifo.getNumReady();
-        while (ready > 0)
+        if (fifo.getFreeSpace() < 2)
         {
-            const int take = juce::jmin (ready, PitchDetector::window);
-            std::copy (history.begin() + take, history.end(), history.begin());
-            const auto scope = fifo.read (take);
-            auto dest = history.end() - take;
-            dest = std::copy (ring.begin() + scope.startIndex1, ring.begin() + scope.startIndex1 + scope.blockSize1, dest);
-            std::copy (ring.begin() + scope.startIndex2, ring.begin() + scope.startIndex2 + scope.blockSize2, dest);
-            fresh += take;
-            ready -= take;
+            // The queue is full: nobody has read it for two thirds of a second (a stalled editor), and what it holds
+            // is the sound of that long ago, with everything since lost. It goes unread, and so does what was
+            // gathered before it: a reading from it would be of what was played then, not of what is played now.
+            const auto stale = fifo.read (fifo.getNumReady());
+            juce::ignoreUnused (stale);
+            std::fill (history.begin(), history.end(), 0.0f);
+            fresh = 0;
+            return false;
+        }
+        return read (result);
+    }
+
+    // Offline use (tests): feed audio and analyse the latest window, however long ago it was queued.
+    PitchResult analyseNow()
+    {
+        const juce::ScopedLock reading (readLock);
+        PitchResult r;
+        fresh = 256;
+        read (r);
+        return r;
+    }
+
+private:
+    static float breakMark() { return std::numeric_limits<float>::quiet_NaN(); }
+
+    // Message thread: takes what is queued and, with enough of it new, works out the pitch.
+    bool read (PitchResult& result)
+    {
+        for (int ready = fifo.getNumReady(); ready > 0;)
+        {
+            const auto scope = fifo.read (juce::jmin (ready, PitchDetector::window));
+            gather (ring.data() + scope.startIndex1, scope.blockSize1);
+            gather (ring.data() + scope.startIndex2, scope.blockSize2);
+            ready -= scope.blockSize1 + scope.blockSize2;
         }
         if (fresh < 256)
             return false;
@@ -608,17 +734,35 @@ public:
         return true;
     }
 
-    // Offline use (tests): feed audio and analyse the latest window.
-    PitchResult analyseNow()
+    // Message thread: a run of samples from the queue goes onto the end of what has been gathered. At a break mark
+    // the sound before does not follow on to the sound after: the queue ran full while nobody was reading (a
+    // stalled editor) and lost samples there, or the tuner was closed and has been opened again. Analysed together
+    // the two sides gave a reading that belonged to neither, so what was gathered goes, and the reading starts
+    // again with what follows the mark.
+    void gather (const float* from, int count)
     {
-        const juce::ScopedLock reading (readLock);
-        PitchResult r;
-        fresh = 256;
-        poll (r);
-        return r;
+        while (count > 0)
+        {
+            int run = 0;
+            while (run < count && ! std::isnan (from[run]))
+                ++run;
+            if (run > 0)
+            {
+                std::copy (history.begin() + run, history.end(), history.begin());
+                std::copy (from, from + run, history.end() - run);
+                fresh += run;
+            }
+            if (run < count)   // a break mark
+            {
+                std::fill (history.begin(), history.end(), 0.0f);
+                fresh = 0;
+                ++run;
+            }
+            from += run;
+            count -= run;
+        }
     }
 
-private:
     juce::CriticalSection readLock;   // poll against prepare: the history and the detector
     juce::SpinLock writeLock;         // push against prepare: the filters and the decimator
     std::array<Biquad, 2> aa;
@@ -628,6 +772,7 @@ private:
     int factor = 4, phase = 0, fresh = 0;
     float rate = 12000.0f;
     juce::AbstractFifo fifo { 8192 };
+    bool broken = false;                         // audio thread: the next sample does not follow on to the last one queued
     std::array<float, 8192> ring {};
     std::array<float, PitchDetector::window> history {};
     PitchDetector detector;
