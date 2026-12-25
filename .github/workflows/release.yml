@@ -82,4 +82,5 @@ jobs:
         run: |
           cp Installer/uninstall.command build/installer/Leviathan-uninstall.command
           gh release create "$GITHUB_REF_NAME" build/installer/*.pkg build/installer/Leviathan-uninstall.command \
-            --title "Leviathan ${GITHUB_REF_NAME#v}" --generate-notes
+            --title "Leviathan ${GITHUB_REF_NAME#v}" --generate-notes \
+            --notes "Leviathan is free software under the GNU Affero General Public License, version 3 or later: see LICENSE and THIRD-PARTY-NOTICES.md. The source code of this release is the 'Source code' archive below. It builds with the JUCE version named in CMakeLists.txt, which the build fetches from https://github.com/juce-framework/JUCE."

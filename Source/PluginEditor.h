@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+
 #pragma once
 
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -57,6 +60,9 @@ public:
     void showView (int index) { setView ((View) juce::jlimit (0, numViews - 1, index)); }   // 0 amp front, 1 rear, 2 cabinets, 3 and 4 pedals
     static constexpr int numViews = 5;
     void showTuner (bool);
+    void showAbout (int page);                  // 0 about, 1 the license, 2 credits and third-party licenses; -1 closes it
+    int aboutPage() const;                      // -1 while it is closed
+    static juce::String legalText (int page);   // what pages 1 and 2 show: texts built into the plug-in
     void refreshNow() { timerCallback(); }   // what the 30 Hz timer does; for headless rendering
     // What a tooltip says about a control: its name and present setting, then a line on what it does.
     // Asked about the panel itself, it answers for the level meter under the mouse.
@@ -124,7 +130,7 @@ private:
     static juce::Rectangle<int> artBounds (View);
     int artScale = 2, artRenders = 0;
     bool blackBackdrop = false;   // full screen
-    std::unique_ptr<juce::Button> fullScreenButton;
+    std::unique_ptr<juce::Button> fullScreenButton, infoButton;
     art::Lettering barTitle;
 
     juce::OwnedArray<juce::Slider> knobs;
@@ -148,7 +154,7 @@ private:
     juce::Slider* delayTimeKnob = nullptr;   // rests while the delay follows the tempo
     juce::uint32 beatsSeen = 0;
     int beatFlash = 0;                       // timer ticks the beat lamp stays lit
-    std::unique_ptr<juce::Component> tunerDisplay;
+    std::unique_ptr<juce::Component> tunerDisplay, aboutBox;
     float meterIn = 0.0f, meterOut = 0.0f;   // smoothed, linear
     juce::uint32 lastBlocks = 0;
     int idleTicks = 100;                     // timer ticks since the processor last ran
@@ -177,6 +183,8 @@ public:
     void showView (int index) { panel.showView (index); }
     void refreshNow() { panel.refreshNow(); }
     void showTip (const juce::String& controlId);   // puts up that control's tooltip, as hovering over it does
+    void showAbout (int page) { panel.showAbout (page); }
+    int aboutPage() const { return panel.aboutPage(); }
 
     void toggleFullScreen();
     bool isFilling() const { return filling; }

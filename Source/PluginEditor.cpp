@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+
 #include "PluginEditor.h"
 #include "BinaryData.h"
 
@@ -162,6 +165,209 @@ struct FullScreenButton final : juce::Button
         }
     }
 };
+
+// A text built into the plug-in (the license and credits: see juce_add_binary_data in CMakeLists.txt), by its file's name.
+juce::String embeddedText (const char* fileName)
+{
+    for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
+        if (juce::String (BinaryData::originalFilenames[i]) == fileName)
+        {
+            int size = 0;
+            if (const auto* data = BinaryData::getNamedResource (BinaryData::namedResourceList[i], size))
+                return juce::String::fromUTF8 (data, size).replace ("\r\n", "\n");   // the typeface's license comes with DOS line ends
+        }
+    jassertfalse;
+    return {};
+}
+
+// Markdown as plain reading text: headings lose their marks (the top two levels go to capitals), code marks go.
+juce::String plainFromMarkdown (const juce::String& markdown)
+{
+    juce::StringArray lines;
+    lines.addLines (markdown);
+    for (auto& line : lines)
+    {
+        if (line.startsWithChar ('#'))
+        {
+            const int level = line.initialSectionContainingOnly ("#").length();
+            line = line.substring (level).trim();
+            if (level <= 2)
+                line = line.toUpperCase();
+        }
+        line = line.removeCharacters ("`");
+    }
+    return lines.joinIntoString ("\n");
+}
+
+const char* const copyrightLine = "Copyright (C) 2026 " JucePlugin_Manufacturer;
+
+struct InfoButton final : juce::Button
+{
+    InfoButton() : juce::Button ("About") {}
+
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        const auto b = getLocalBounds().toFloat().withSizeKeepingCentre (15.0f, 15.0f);
+        g.setColour (juce::Colours::white.withAlpha (down ? 1.0f : over ? 0.85f : 0.5f));
+        g.drawEllipse (b, 1.4f);
+        g.fillEllipse (b.getCentreX() - 1.1f, b.getY() + 3.0f, 2.2f, 2.2f);   // an i: its dot
+        g.fillRect (b.getCentreX() - 0.9f, b.getY() + 6.4f, 1.8f, 5.4f);      // and its stem
+    }
+};
+
+// Version, copyright, the license and the credits, shown over the whole amp. The license notice is the
+// one the GNU licenses ask an interactive program to show: copyright, no warranty, and how to read the terms.
+struct AboutBox final : juce::Component
+{
+    enum Page { about, license, credits };
+    std::function<void()> onClose;
+    Page page = about;
+
+    explicit AboutBox (const juce::String& formatName)
+        : versionLine ("VERSION " JucePlugin_VersionString + (formatName.isNotEmpty() ? "   " + formatName : juce::String())),
+          link (juce::String (JucePlugin_ManufacturerWebsite).fromFirstOccurrenceOf ("://", false, false),
+                juce::URL (JucePlugin_ManufacturerWebsite))
+    {
+        setComponentID ("aboutBox");
+        const char* ids[] = { "aboutLicense", "aboutCredits", "aboutClose" };
+        const char* names[] = { "LICENSE", "CREDITS", "CLOSE" };
+        for (size_t i = 0; i < 3; ++i)
+        {
+            buttons[i].setComponentID (ids[i]);
+            buttons[i].setButtonText (names[i]);
+            addAndMakeVisible (buttons[i]);
+        }
+        buttons[0].onClick = [this] { show (page == license ? about : license); };
+        buttons[1].onClick = [this] { show (page == credits ? about : credits); };
+        buttons[2].onClick = [this] { if (onClose) onClose(); };
+
+        link.setComponentID ("aboutSource");
+        link.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::underlined)), false, juce::Justification::centredLeft);
+        link.setColour (juce::HyperlinkButton::textColourId, juce::Colours::white);
+        addChildComponent (link);
+
+        viewer.setComponentID ("aboutViewer");
+        viewer.setMultiLine (true, true);
+        viewer.setReadOnly (true);
+        viewer.setCaretVisible (false);
+        viewer.setScrollbarsShown (true);
+        viewer.setIndents (10, 8);
+        viewer.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 11.5f, juce::Font::plain)));
+        viewer.setColour (juce::TextEditor::backgroundColourId, juce::Colour (0xff0a0a0a));
+        viewer.setColour (juce::TextEditor::textColourId, panelText);
+        viewer.setColour (juce::TextEditor::outlineColourId, juce::Colour (0xff3a3b3d));
+        viewer.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colour (0xff3a3b3d));
+        viewer.setColour (juce::TextEditor::highlightColourId, juce::Colour (0xff5a5c60));
+        viewer.setColour (juce::TextEditor::highlightedTextColourId, juce::Colours::white);
+        addChildComponent (viewer);
+        show (about);
+    }
+
+    void show (Page p)
+    {
+        page = p;
+        if (p != about && loaded != p)   // the texts are long: each is laid out when it is first asked for
+        {
+            viewer.setText (AmpPanel::legalText (p), false);
+            viewer.setCaretPosition (0);
+            loaded = p;
+        }
+        viewer.setVisible (p != about);
+        link.setVisible (p == about && link.getURL().isWellFormed());
+        buttons[0].setToggleState (p == license, juce::dontSendNotification);
+        buttons[1].setToggleState (p == credits, juce::dontSendNotification);
+        repaint();
+    }
+
+    static juce::Rectangle<int> plate() { return { 190, 58, 620, 444 }; }
+    static constexpr int textX = 230, textW = 540, bodyY = 190;
+
+    juce::TextLayout bodyLayout() const
+    {
+        juce::AttributedString text;
+        text.setLineSpacing (2.0f);
+        text.append (juce::String (copyrightLine) + "\n\n", juce::Font (juce::FontOptions (13.5f)), juce::Colours::white);
+        text.append ("Leviathan is free software: you can redistribute it and/or modify it under the terms of the GNU Affero "
+                     "General Public License as published by the Free Software Foundation, either version 3 of the License, "
+                     "or (at your option) any later version.\n\n",
+                     juce::Font (juce::FontOptions (13.0f)), panelText);
+        text.append ("Leviathan is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the "
+                     "implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the license for more details.",
+                     juce::Font (juce::FontOptions (13.0f)), panelText);
+        juce::TextLayout layout;
+        layout.createLayout (text, (float) textW);
+        return layout;
+    }
+
+    void resized() override
+    {
+        const auto p = plate();
+        const int y = p.getBottom() - 44;
+        buttons[0].setBounds (textX, y, 84, 24);
+        buttons[1].setBounds (textX + 90, y, 84, 24);
+        buttons[2].setBounds (textX + textW - 84, y, 84, 24);
+        viewer.setBounds (p.getX() + 24, p.getY() + 40, p.getWidth() - 48, p.getHeight() - 100);
+        const int sourceY = bodyY + juce::roundToInt (bodyLayout().getHeight()) + 12;
+        link.setBounds (textX + 88, sourceY, textW - 88, 20);
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (! plate().contains (e.getPosition()) && ! plate().contains (e.getMouseDownPosition()) && onClose)
+            onClose();   // a click beside the box puts it away
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colours::black.withAlpha (0.82f));
+        const auto p = plate();
+        g.setColour (juce::Colour (0xff050506));
+        g.fillRoundedRectangle (p.toFloat(), 7.0f);
+        g.setColour (juce::Colour (0xff3a3b3d));
+        g.drawRoundedRectangle (p.toFloat().reduced (3.0f), 5.0f, 1.0f);
+
+        if (page != about)
+        {
+            g.setFont (labelFont (12.0f));
+            g.setColour (panelText);
+            g.drawText (page == license ? "GNU AFFERO GENERAL PUBLIC LICENSE, VERSION 3" : "CREDITS AND THIRD-PARTY LICENSES",
+                        p.withHeight (40).translated (0, 2), juce::Justification::centred);
+            return;
+        }
+
+        g.setFont (gothicFont (62.0f));
+        g.setColour (silver);
+        g.drawText ("Leviathan", p.withHeight (72).translated (0, 16), juce::Justification::centred);
+        g.setFont (labelFont (11.0f));
+        g.setColour (panelText.withAlpha (0.7f));
+        g.drawText (versionLine, p.withHeight (16).translated (0, 94), juce::Justification::centred);
+        g.setColour (juce::Colour (0xff3a3b3d));
+        g.fillRect (textX, p.getY() + 120, textW, 1);
+
+        const auto body = bodyLayout();
+        body.draw (g, { (float) textX, (float) bodyY, (float) textW, body.getHeight() });
+
+        g.setFont (juce::Font (juce::FontOptions (13.0f)));
+        g.setColour (panelText);
+        g.drawText ("Source code:", link.getBounds().withX (textX).withRight (link.getX()), juce::Justification::centredLeft);
+
+        juce::AttributedString small;
+        small.setLineSpacing (1.5f);
+        small.append (juce::String (juce::CharPointer_UTF8 ("Built with JUCE. VST\xc2\xae is a registered trademark of Steinberg Media Technologies GmbH. "
+                                                           "Other product names are trademarks of their owners. CREDITS lists everything "
+                                                           "inside Leviathan and the terms each part is under.")),
+                      juce::Font (juce::FontOptions (11.0f)), panelText.withAlpha (0.65f));
+        juce::TextLayout smallLayout;
+        smallLayout.createLayout (small, (float) textW);
+        smallLayout.draw (g, { (float) textX, (float) link.getBottom() + 12.0f, (float) textW, smallLayout.getHeight() });
+    }
+
+    const juce::String versionLine;
+    juce::HyperlinkButton link;
+    juce::TextEditor viewer;
+    std::array<juce::TextButton, 3> buttons;
+    Page loaded = about;
+};
 }
 
 //==============================================================================
@@ -248,6 +454,7 @@ LeviathanLook::LeviathanLook()
     setColour (juce::TextButton::textColourOffId, juce::Colours::white);
     setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff5a5c60));
     setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    setColour (juce::ScrollBar::thumbColourId, juce::Colour (0xff6a6c70));
 }
 
 void LeviathanLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -533,7 +740,8 @@ const std::vector<TipText>& tipTexts()
         { "tempo", "Tempo", "Sets the synced delay and the click. Drag it, roll the wheel over it, or double-click to type." },
         { "tap", "Tap tempo", "Tap in time to set the tempo." },
         { "click", "Click", "A metronome at this tempo, for playing along in the standalone app." },
-        { "cal", "Calibrate input", "Click, then strum as hard as you play for three seconds. INPUT is set so your peaks reach -12 dB, the level the amp and the presets are voiced for." } };
+        { "cal", "Calibrate input", "Click, then strum as hard as you play for three seconds. INPUT is set so your peaks reach -12 dB, the level the amp and the presets are voiced for." },
+        { "about", "About Leviathan", "Version, copyright, the license, and credits for the software Leviathan is built with." } };
     return t;
 }
 
@@ -584,6 +792,12 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     fullScreenButton->setBounds (964, 6, 26, 24);
     fullScreenButton->onClick = [this] { if (onFullScreen) onFullScreen(); };
     addAndMakeVisible (*fullScreenButton);
+
+    infoButton = std::make_unique<InfoButton>();
+    infoButton->setComponentID ("about");
+    infoButton->setBounds (10, 6, 26, 24);
+    infoButton->onClick = [this] { showAbout (0); };
+    addAndMakeVisible (*infoButton);
 
 
     barTitle.build ("Leviathan", gothicFont (40.0f), { 440.0f, 451.0f, 140.0f, 28.0f });
@@ -805,6 +1019,17 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
 
     addTips();
 
+    // The About box goes over everything, so it is added last.
+    const auto format = proc.wrapperType == juce::AudioProcessor::wrapperType_AudioUnit ? juce::String ("AUDIO UNIT")
+                      : proc.wrapperType == juce::AudioProcessor::wrapperType_VST3 ? juce::String (juce::CharPointer_UTF8 ("VST\xc2\xae" "3"))
+                      : proc.wrapperType == juce::AudioProcessor::wrapperType_Standalone ? juce::String ("STANDALONE APP")
+                      : juce::String();
+    auto box = std::make_unique<AboutBox> (format);
+    box->setBounds (getLocalBounds());
+    box->onClose = [this] { showAbout (-1); };
+    addChildComponent (*box);
+    aboutBox = std::move (box);
+
     lastBlocks = proc.audioBlocks.load();   // nothing has played since the editor opened: the meters start at rest
     setView (front);
     startTimerHz (30);
@@ -1002,6 +1227,44 @@ void AmpPanel::showTuner (bool on)
         tunerDisplay->toFront (false);
         pitchMisses = 100;
     }
+}
+
+void AmpPanel::showAbout (int page)
+{
+    auto& box = static_cast<AboutBox&> (*aboutBox);
+    if (page >= 0)
+    {
+        box.show ((AboutBox::Page) juce::jmin (page, (int) AboutBox::credits));
+        box.toFront (false);
+    }
+    box.setVisible (page >= 0);
+}
+
+int AmpPanel::aboutPage() const
+{
+    return aboutBox->isVisible() ? (int) static_cast<const AboutBox&> (*aboutBox).page : -1;
+}
+
+// Page 1: the license Leviathan is under. Page 2: what it is built with, then each of those licenses in full,
+// under the file names the notes refer to them by.
+juce::String AmpPanel::legalText (int page)
+{
+    if (page == AboutBox::license)
+        return embeddedText ("LICENSE");
+    if (page != AboutBox::credits)
+        return {};
+
+    static const char* const texts[][2] = { { "GPL-3.0.txt", "LICENSES/" },      { "VST3-SDK-BSD.txt", "LICENSES/" },
+                                            { "Apache-2.0.txt", "LICENSES/" },   { "FLAC.txt", "LICENSES/" },
+                                            { "Ogg-Vorbis.txt", "LICENSES/" },   { "zlib.txt", "LICENSES/" },
+                                            { "libpng.txt", "LICENSES/" },       { "IJG-JPEG.txt", "LICENSES/" },
+                                            { "HarfBuzz.txt", "LICENSES/" },     { "HarfBuzz-ucd.txt", "LICENSES/" },
+                                            { "Unicode.txt", "LICENSES/" },      { "UnifrakturMaguntia-OFL.txt", "Resources/" } };
+    auto text = plainFromMarkdown (embeddedText ("THIRD-PARTY-NOTICES.md")).trimEnd();
+    const auto rule = juce::String::repeatedString ("_", 78);
+    for (const auto& t : texts)
+        text << "\n\n\n" << rule << "\n\n" << t[1] << t[0] << "\n\n" << embeddedText (t[0]).trimEnd();
+    return text + "\n";
 }
 
 juce::ToggleButton& AmpPanel::addSwitch (const char* id, const juce::String& label, View v, int x, int y, bool below)
@@ -2100,6 +2363,11 @@ void LeviathanEditor::toggleFullScreen()
 
 bool LeviathanEditor::keyPressed (const juce::KeyPress& key)
 {
+    if (key == juce::KeyPress::escapeKey && panel.aboutPage() >= 0)
+    {
+        panel.showAbout (-1);
+        return true;
+    }
     if ((filling && key == juce::KeyPress::escapeKey)
         || (juce::JUCEApplicationBase::isStandaloneApp() && key.getTextCharacter() == 'f' && ! key.getModifiers().isAnyModifierKeyDown()))
     {

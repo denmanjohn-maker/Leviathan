@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+//
 // Leviathan utilities and second pedal row: compressor, graphic EQ, chorus, delay, transposer and the tuner's
 // pitch detector. Header-only; everything on the audio path is allocation-free at process time.
 #pragma once

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+//
 // Leviathan pedalboard: noise suppressor, overdrive, phaser, reverb. Header-only, allocation-free at process time.
 #pragma once
 

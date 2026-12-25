@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+//
 // Headless check: every preset / routing / oversampling setting must produce finite,
 // sensibly-levelled audio, silence must stay silent, and state must round-trip.
 // Usage: LeviathanSmokeTest [output-dir-for-ui-screenshots]
@@ -1161,6 +1164,38 @@ void unitTests (juce::AudioProcessor& p)
         }
 }
 
+// The license and the credits built into the plug-in, as the About box shows them.
+void legalTests()
+{
+    const auto license = AmpPanel::legalText (1), credits = AmpPanel::legalText (2);
+    check (license.trimStart().startsWith ("GNU AFFERO GENERAL PUBLIC LICENSE") && license.contains ("Version 3, 19 November 2007")
+               && license.contains ("END OF TERMS AND CONDITIONS") && license.length() > 30000,
+           "the built-in license is not the GNU Affero GPL, version 3");
+    check (AmpPanel::legalText (0).isEmpty() && AmpPanel::legalText (3).isEmpty(), "a page with no text of its own has one");
+
+    // What the notes say is inside, and words from each license they point to.
+    const char* expected[] = { "THIRD-PARTY NOTICES", "Copyright (C) 2026 Leviathan Audio", "JUCE 8.0.4", "Raw Material Software",
+                               "is a registered trademark of Steinberg Media Technologies GmbH", "GNU GENERAL PUBLIC LICENSE",
+                               "Neither the name of the Steinberg Media Technologies", "Apple Inc.", "Version 2.0, January 2004",
+                               "PreSonus", "libFLAC - Free Lossless Audio Codec library", "Xiph.org Foundation", "Jean-loup Gailly",
+                               "PNG Reference Library License version 2", "based in part on the work of the Independent JPEG Group",
+                               "LEGAL ISSUES", "HarfBuzz is licensed under", "Grigori Goronzy", "Muhammad Tayyab Akram",
+                               "UNICODE LICENSE V3", "SIL OPEN FONT LICENSE Version 1.1", "github.com/juce-framework/JUCE" };
+    for (auto* words : expected)
+        check (credits.contains (words), juce::String ("the credits do not have \"") + words + "\"");
+
+    // Each license is there under the file name the notes use for it.
+    const auto notes = credits.upToFirstOccurrenceOf ("\n____", false, false);
+    const char* files[] = { "LICENSES/GPL-3.0.txt", "LICENSES/VST3-SDK-BSD.txt", "LICENSES/Apache-2.0.txt", "LICENSES/FLAC.txt",
+                            "LICENSES/Ogg-Vorbis.txt", "LICENSES/zlib.txt", "LICENSES/libpng.txt", "LICENSES/IJG-JPEG.txt",
+                            "LICENSES/HarfBuzz.txt", "LICENSES/HarfBuzz-ucd.txt", "LICENSES/Unicode.txt", "Resources/UnifrakturMaguntia-OFL.txt" };
+    for (auto* file : files)
+        check (notes.contains (file) && credits.contains ("\n\n" + juce::String (file) + "\n\n"),
+               juce::String (file) + " is named in the notes and shown under that name: not both");
+    check (notes.length() > 2000 && ! notes.contains ("`") && ! notes.contains ("\n#") && ! notes.startsWith ("#"),
+           "the notes still carry their markdown marks");
+}
+
 // Input calibration: INPUT ends up where the loudest thing played peaks at -12 dBFS going into the amp.
 void calibrationTests (juce::AudioProcessor& p)
 {
@@ -1605,6 +1640,7 @@ void audioChecks (juce::AudioProcessor& processor)
     tempoTests (*p);
     unitTests (*p);
     calibrationTests (*p);
+    legalTests();
     suppressorTests();
     overdriveTests();
     phaserTests();
@@ -1660,6 +1696,52 @@ AmpPanel* panelOf (juce::AudioProcessorEditor& editor)
 }
 
 // Tooltips: every control says what it is, shows its present setting and explains itself.
+// The About box: opened by the info button, it shows the license and the credits, and closes again.
+void aboutTests (LeviathanEditor& editor)
+{
+    auto* panel = panelOf (editor);
+    auto* info = dynamic_cast<juce::Button*> (panel->findChildWithID ("about"));
+    auto* box = panel->findChildWithID ("aboutBox");
+    check (info != nullptr && box != nullptr, "the info button or the About box is missing");
+    if (info == nullptr || box == nullptr)
+        return;
+    check (editor.aboutPage() == -1 && ! box->isVisible(), "the About box is open before anyone asked for it");
+
+    auto* viewer = dynamic_cast<juce::TextEditor*> (box->findChildWithID ("aboutViewer"));
+    auto* link = dynamic_cast<juce::HyperlinkButton*> (box->findChildWithID ("aboutSource"));
+    auto* licenseTab = dynamic_cast<juce::Button*> (box->findChildWithID ("aboutLicense"));
+    auto* creditsTab = dynamic_cast<juce::Button*> (box->findChildWithID ("aboutCredits"));
+    auto* close = dynamic_cast<juce::Button*> (box->findChildWithID ("aboutClose"));
+    check (viewer != nullptr && link != nullptr && licenseTab != nullptr && creditsTab != nullptr && close != nullptr, "the About box lacks a part");
+    if (viewer == nullptr || link == nullptr || licenseTab == nullptr || creditsTab == nullptr || close == nullptr)
+        return;
+
+    info->onClick();
+    check (editor.aboutPage() == 0 && box->isVisible() && box->getBounds() == panel->getLocalBounds()
+               && panel->getChildComponent (panel->getNumChildComponents() - 1) == box,
+           "the info button does not put the About box over the whole amp");
+    const auto address = link->getURL().toString (false);
+    check (link->isVisible() && address == JucePlugin_ManufacturerWebsite && address.startsWith ("https://") && ! viewer->isVisible(),
+           "the About page does not link to the source code: \"" + address + "\"");
+
+    licenseTab->onClick();
+    check (editor.aboutPage() == 1 && viewer->isVisible() && viewer->isReadOnly() && ! link->isVisible() && licenseTab->getToggleState()
+               && viewer->getText() == AmpPanel::legalText (1),
+           "LICENSE does not show the license");
+    creditsTab->onClick();
+    check (editor.aboutPage() == 2 && viewer->isVisible() && creditsTab->getToggleState() && ! licenseTab->getToggleState()
+               && viewer->getText() == AmpPanel::legalText (2),
+           "CREDITS does not show the credits");
+    creditsTab->onClick();   // the lit tab leads back
+    check (editor.aboutPage() == 0 && ! viewer->isVisible() && link->isVisible() && ! creditsTab->getToggleState(), "the lit tab does not lead back to the About page");
+    close->onClick();
+    check (editor.aboutPage() == -1 && ! box->isVisible(), "CLOSE does not close the About box");
+
+    editor.showAbout (2);
+    check (editor.aboutPage() == 2 && viewer->getText() == AmpPanel::legalText (2), "the About box does not open on the page asked for");
+    check (editor.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) && editor.aboutPage() == -1, "Esc does not close the About box");
+}
+
 void tipTests (LeviathanEditor& editor, juce::AudioProcessor& p)
 {
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
@@ -1750,6 +1832,16 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
         };
 
         tipTests (*editor, *p);
+        aboutTests (*editor);
+        {
+            const char* const files[] = { "about.png", "about-license.png", "about-credits.png" };
+            for (int page = 0; page < 3; ++page)
+            {
+                editor->showAbout (page);
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), files[page]);
+            }
+            editor->showAbout (-1);
+        }
         {
             // A tooltip as hovering brings it up: on the preamp knob (top half, so it opens below and to the right).
             const auto without = editor->createComponentSnapshot (editor->getLocalBounds(), true, 1.0f);
