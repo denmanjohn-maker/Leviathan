@@ -88,6 +88,9 @@ frequency response of cabinet A, of cabinet B and of what comes out.
   recording, so Microphone, Position and Distance rest; Res and the controls between the cabinets still apply.
   Choose another Model to go back to a built-in cabinet. Of a file longer than ten seconds, the first ten are
   used; a file that cannot be read, or is silent, leaves the first built-in cabinet playing.
+- **Sessions and presets remember where the file is, not the file itself.** If it is not there when they are
+  opened (another Mac, a folder moved since) or cannot be read, the first built-in cabinet plays and the
+  button reads MISSING or UNREADABLE, with the path in its tooltip. Click it to choose the file again.
 - **Changing a cabinet while playing.** Another model, a moved microphone or a loaded file fades in over 50 ms.
   In an offline bounce the change lands in the block in which it is automated.
 - **Mix** blends A and B. **Phase B** flips the polarity of cabinet B: try it when a blend sounds thin.
