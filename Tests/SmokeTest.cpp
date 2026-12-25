@@ -17,7 +17,8 @@ void check (bool ok, const juce::String& what)
 struct Stats { float peak = 0.0f, rms = 0.0f; bool finite = true; };
 
 // Palm-muted-ish test tone: decaying sawtooth bursts at low E.
-Stats run (juce::AudioProcessor& p, bool silent, double fs = 48000.0, int block = 512, double seconds = 1.5)
+Stats run (juce::AudioProcessor& p, bool silent, double fs = 48000.0, int block = 512, double seconds = 1.5,
+           std::vector<float>* captured = nullptr)   // the left output after warm-up, if wanted
 {
     p.setRateAndBufferSizeDetails (fs, block);
     p.prepareToPlay (fs, block);
@@ -45,6 +46,8 @@ Stats run (juce::AudioProcessor& p, bool silent, double fs = 48000.0, int block 
 
         if (b < blocks / 4)
             continue;   // skip warm-up
+        if (captured != nullptr)
+            captured->insert (captured->end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < block; ++i)
             {
@@ -77,6 +80,14 @@ float tone (const std::vector<float>& x, double hz, double fs)
     double s1 = 0.0, s2 = 0.0;
     for (auto v : x) { const double s0 = v + c * s1 - s2; s2 = s1; s1 = s0; }
     return (float) (2.0 * std::sqrt (s1 * s1 + s2 * s2 - c * s1 * s2) / (double) x.size());
+}
+
+// The same through a Hann window, for a tone sitting far below louder ones.
+float toneHann (std::vector<float> x, double hz, double fs)
+{
+    for (size_t i = 0; i < x.size(); ++i)
+        x[i] *= (float) (1.0 - std::cos (2.0 * juce::MathConstants<double>::pi * (double) i / (double) (x.size() - 1)));
+    return tone (x, hz, fs);
 }
 
 void suppressorTests()
@@ -580,8 +591,7 @@ void transposeTests()
     check (wire, "transpose 0 is not a straight wire");
 }
 
-// Audio Unit hosts order parameters by version hint: the ones 0.1.0 shipped must keep 1 and later ones be higher.
-void versionHintTests (juce::AudioProcessor& p)
+const juce::StringArray& releasedParams()   // the parameters of 0.1.0
 {
     static const juce::StringArray released {
         "amplitude", "bass", "bias", "boost", "bypass", "cabA", "cabB", "cabMix", "depth", "feedback", "gain", "gate",
@@ -589,6 +599,13 @@ void versionHintTests (juce::AudioProcessor& p)
         "odTone", "odVoice", "os", "output", "phaserDepth", "phaserFb", "phaserMix", "phaserOn", "phaserPos",
         "phaserRate", "phaserStages", "poweramp", "presence", "punch", "punish", "resA", "resB", "reverbDecay",
         "reverbMix", "reverbOn", "reverbPre", "reverbTone", "reverbType", "routing", "sag", "snarl", "treble", "tube" };
+    return released;
+}
+
+// Audio Unit hosts order parameters by version hint: the ones 0.1.0 shipped must keep 1 and later ones be higher.
+void versionHintTests (juce::AudioProcessor& p)
+{
+    const auto& released = releasedParams();
     int found = 0;
     for (auto* param : p.getParameters())
     {
@@ -599,6 +616,321 @@ void versionHintTests (juce::AudioProcessor& p)
                "version hint of " + rp->getParameterID() + " is " + juce::String (rp->getVersionHint()));
     }
     check (found == released.size(), "a parameter released in 0.1.0 is missing");
+}
+
+//==============================================================================
+// The cabinet generator of 0.1.0, kept as it was: the default mic setup must reproduce it sample for sample.
+juce::AudioBuffer<float> releasedCabIR (int index, double sampleRate)
+{
+    const auto& v = lev::cabVoicings()[(size_t) index];
+    const float fs = (float) sampleRate;
+    const int n = juce::jmax (256, (int) (sampleRate * 0.045));
+
+    juce::AudioBuffer<float> ir (1, n);
+    auto* d = ir.getWritePointer (0);
+
+    lev::Biquad hp, res, mid, pres, notch, lp1, lp2;
+    hp.highpass (fs, v.hpHz, 0.9f);
+    res.peak (fs, v.resHz, 1.4f, v.resDb);
+    mid.peak (fs, v.midHz, 0.7f, v.midDb);
+    pres.peak (fs, v.presHz, 1.2f, v.presDb);
+    notch.peak (fs, v.notchHz, 3.0f, v.notchDb);
+    lp1.lowpass (fs, v.lpHz, 0.9f);
+    lp2.lowpass (fs, v.lpHz * 1.15f, 0.6f);
+
+    for (int i = 0; i < n; ++i)
+    {
+        float x = i == 0 ? 1.0f : 0.0f;
+        x = lp2.process (lp1.process (notch.process (pres.process (mid.process (res.process (hp.process (x)))))));
+        d[i] = x;
+    }
+
+    const int delay = juce::jmax (1, (int) (v.micDelayMs * 0.001f * fs));
+    for (int i = n - 1; i >= delay; --i)
+        d[i] += v.micAmount * d[i - delay];
+
+    const int fade = n / 4;
+    for (int i = 0; i < fade; ++i)
+        d[n - 1 - i] *= (float) i / (float) fade;
+
+    return ir;
+}
+
+// Mean level of an impulse response between two frequencies, in dB.
+float bandDb (const juce::AudioBuffer<float>& ir, double fs, double from, double to)
+{
+    const auto* d = ir.getReadPointer (0);
+    double power = 0.0;
+    const int steps = 16;
+    for (int k = 0; k < steps; ++k)
+    {
+        const double w = 2.0 * juce::MathConstants<double>::pi * from * std::pow (to / from, (k + 0.5) / steps) / fs;
+        double re = 0.0, im = 0.0;
+        for (int i = 0; i < ir.getNumSamples(); ++i)
+        {
+            re += d[i] * std::cos (w * i);
+            im -= d[i] * std::sin (w * i);
+        }
+        power += re * re + im * im;
+    }
+    return (float) (10.0 * std::log10 (power / steps + 1.0e-30));
+}
+
+// Writes an impulse response as a 24-bit WAV, as a player's own IR file would be.
+juce::File writeTestIR (const juce::AudioBuffer<float>& ir, double rate)
+{
+    const auto file = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("leviathan-test-ir.wav");
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    if (std::unique_ptr<juce::AudioFormatWriter> writer { wav.createWriterFor (new juce::FileOutputStream (file), rate, 1, 24, {}, 0) })
+        writer->writeFromAudioSampleBuffer (ir, 0, ir.getNumSamples());
+    return file;
+}
+
+lev::MicSetup mic (int type, float position, float distance)
+{
+    lev::MicSetup m;
+    m.type = type;   m.position = position;   m.distance = distance;
+    return m;
+}
+
+void cabinetTests (juce::AudioProcessor& p)
+{
+    const int numCabs = (int) lev::cabVoicings().size();
+    const double fs = 48000.0;
+    enum { dynamic, ribbon, condenser };
+
+    // The default setup is the released cabinet, exactly.
+    for (double rate : { 44100.0, 48000.0, 96000.0 })
+        for (int cab = 0; cab < numCabs; ++cab)
+        {
+            const auto was = releasedCabIR (cab, rate), now = lev::makeCabIR (cab, rate);
+            bool same = was.getNumSamples() == now.getNumSamples();
+            for (int i = 0; same && i < was.getNumSamples(); ++i)
+                same = juce::exactlyEqual (was.getSample (0, i), now.getSample (0, i));
+            check (same, "cabinet " + juce::String (cab) + " at " + juce::String (juce::roundToInt (rate)) + " Hz differs from 0.1.0 with the default mic");
+        }
+
+    const auto top = [fs] (const juce::AudioBuffer<float>& ir) { return bandDb (ir, fs, 3000.0, 8000.0) - bandDb (ir, fs, 300.0, 1000.0); };
+    const auto lows = [fs] (const juce::AudioBuffer<float>& ir) { return bandDb (ir, fs, 60.0, 140.0) - bandDb (ir, fs, 500.0, 2000.0); };
+    // Energy arriving later than 10 ms, relative to all of it, above the cabinet's own low resonance (which rings on).
+    const auto tail = [fs] (const juce::AudioBuffer<float>& ir)
+    {
+        lev::Biquad hp;
+        hp.highpass ((float) fs, 500.0f);
+        double late = 0.0, all = 0.0;
+        for (int i = 0; i < ir.getNumSamples(); ++i)
+        {
+            const double x = hp.process (ir.getSample (0, i)), e = x * x;
+            all += e;
+            if (i > (int) (0.010 * fs)) late += e;
+        }
+        return (float) (10.0 * std::log10 (late / all + 1.0e-30));
+    };
+    // How many samples later than `a` the response `b` arrives: the lag at which the two line up best.
+    const auto lagOf = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+    {
+        int best = 0;
+        double bestSum = -1.0e30;
+        for (int lag = -48; lag <= 48; ++lag)
+        {
+            double sum = 0.0;
+            for (int i = 0; i < 480; ++i)
+                if (i + lag >= 0)
+                    sum += (double) a.getSample (0, i) * b.getSample (0, i + lag);
+            if (sum > bestSum) { bestSum = sum; best = lag; }
+        }
+        return best;
+    };
+
+    float edgeFall = 0.0f, bassFall[3] = {}, roomRise = 0.0f;
+    for (int cab = 0; cab < numCabs; ++cab)
+    {
+        const auto name = juce::String (lev::cabVoicings()[(size_t) cab].name);
+
+        // Cap to edge: steadily darker.
+        float last = 1000.0f;
+        for (float pos : { 0.0f, 0.25f, 0.5f, 0.75f, 1.0f })
+        {
+            const float t = top (lev::makeCabIR (cab, fs, mic (dynamic, pos, 0.1f)));
+            check (t < last - 0.5f, name + ": moving the mic to position " + juce::String (pos, 2) + " does not darken it");
+            last = t;
+        }
+        const float fall = top (lev::makeCabIR (cab, fs, mic (dynamic, 0.0f, 0.1f))) - last;
+        check (fall > 5.0f && fall < 16.0f, name + ": cap to edge changes the top by " + juce::String (fall, 1) + " dB");
+        edgeFall += fall / (float) numCabs;
+
+        // Backing off: the proximity bass falls away (most for the ribbon), the room comes up, the direct sound stays put.
+        for (int type = 0; type < 3; ++type)
+        {
+            float lastLows = 1000.0f;
+            for (float dist : { 0.0f, 0.1f, 0.4f, 0.7f, 1.0f })
+            {
+                const float l = lows (lev::makeCabIR (cab, fs, mic (type, 0.3f, dist)));
+                check (l < lastLows, name + ": mic " + juce::String (type) + " gains bass moving back to " + juce::String (dist, 1));
+                lastLows = l;
+            }
+            bassFall[type] += (lows (lev::makeCabIR (cab, fs, mic (type, 0.3f, 0.1f))) - lastLows) / (float) numCabs;
+        }
+        const auto close = lev::makeCabIR (cab, fs), far = lev::makeCabIR (cab, fs, mic (dynamic, 0.3f, 1.0f));
+        check (tail (far) > tail (close) + 3.0f, name + ": no more room at twelve inches");
+        check (std::abs (lagOf (close, far)) <= 1 && std::abs (lagOf (close, lev::makeCabIR (cab, fs, mic (dynamic, 0.3f, 0.5f)))) <= 1,
+               name + ": the direct sound moves in time as the mic backs away");
+        roomRise += (tail (far) - tail (close)) / (float) numCabs;
+
+        // Microphones: the ribbon is fuller and softer on top, the condenser extended at both ends.
+        const auto dyn = lev::makeCabIR (cab, fs), rib = lev::makeCabIR (cab, fs, mic (ribbon, 0.3f, 0.1f)),
+                   con = lev::makeCabIR (cab, fs, mic (condenser, 0.3f, 0.1f));
+        const auto air = [fs] (const juce::AudioBuffer<float>& ir) { return bandDb (ir, fs, 5000.0, 10000.0) - bandDb (ir, fs, 500.0, 2000.0); };
+        check (air (rib) < air (dyn) - 3.0f && lows (rib) > lows (dyn) + 1.5f, name + ": ribbon is not fuller and darker than the dynamic");
+        check (air (con) > air (dyn) + 2.0f && lows (con) > lows (dyn) + 0.5f, name + ": condenser is not more extended than the dynamic");
+
+        // Every setup gives a usable response.
+        for (int type = 0; type < 3; ++type)
+            for (float pos : { 0.0f, 0.5f, 1.0f })
+                for (float dist : { 0.0f, 0.5f, 1.0f })
+                    for (double rate : { 44100.0, 96000.0 })
+                    {
+                        const auto ir = lev::makeCabIR (cab, rate, mic (type, pos, dist));
+                        bool finite = true;
+                        double energy = 0.0;
+                        for (int i = 0; i < ir.getNumSamples(); ++i)
+                        {
+                            finite = finite && std::isfinite (ir.getSample (0, i));
+                            energy += (double) ir.getSample (0, i) * ir.getSample (0, i);
+                        }
+                        check (finite && energy > 1.0e-5 && ir.getMagnitude (0, ir.getNumSamples()) < 4.0f, name + ": bad response for a mic setup");
+                    }
+    }
+    std::cout << "cabinet mics: cap to edge takes " << juce::String (edgeFall, 1) << " dB off the top; twelve inches back takes "
+              << juce::String (bassFall[0], 1) << " / " << juce::String (bassFall[1], 1) << " / " << juce::String (bassFall[2], 1)
+              << " dB off the lows (dynamic / ribbon / condenser) and brings the room up " << juce::String (roomRise, 1) << " dB" << std::endl;
+    check (bassFall[0] > 3.0f && bassFall[1] > bassFall[0] && bassFall[0] > bassFall[2], "proximity effect is not ordered ribbon > dynamic > condenser");
+
+    // Low and high cut: Butterworth, 24 dB an octave, accurate at every sample rate.
+    using Cut = lev::CutFilter;
+    check (std::abs (Cut::lowCutHz (0.0f) - 20.0f) < 0.01f && std::abs (Cut::lowCutHz (1.0f) - 400.0f) < 0.1f
+               && std::abs (Cut::highCutHz (0.0f) - 2000.0f) < 0.1f && std::abs (Cut::highCutHz (1.0f) - 20000.0f) < 1.0f,
+           "cut filter ranges are not 20-400 Hz and 2-20 kHz");
+    check (! Cut::lowCutOn (0.0f) && Cut::lowCutOn (0.01f) && ! Cut::highCutOn (1.0f) && Cut::highCutOn (0.99f), "cut filters are not off at their ends");
+    const auto cutGain = [] (bool highpass, double rate, double corner, double hz)
+    {
+        Cut f;
+        f.set (highpass, rate, corner);
+        const int n = (int) (rate * (hz < 100.0 ? 4.0 : 1.0));
+        std::vector<float> y ((size_t) n);
+        for (int i = 0; i < n; ++i)
+            y[(size_t) i] = f.process ((float) std::sin (2.0 * juce::MathConstants<double>::pi * hz * i / rate));
+        std::vector<float> settled (y.begin() + n / 2, y.end());
+        return db (tone (settled, hz, rate));
+    };
+    for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 })
+    {
+        const auto at = " at " + juce::String (juce::roundToInt (rate)) + " Hz";
+        check (std::abs (cutGain (true, rate, 100.0, 100.0) + 3.01f) < 0.3f, "low cut corner is not -3 dB" + at);
+        check (std::abs (cutGain (true, rate, 100.0, 50.0) + 24.1f) < 1.0f, "low cut is not 24 dB an octave" + at);
+        check (std::abs (cutGain (true, rate, 100.0, 1000.0)) < 0.1f, "low cut colours the pass band" + at);
+        check (std::abs (cutGain (true, rate, 20.0, 20.0) + 3.01f) < 0.3f, "low cut at 20 Hz is off its corner" + at);
+        check (std::abs (cutGain (false, rate, 5000.0, 5000.0) + 3.01f) < 0.3f, "high cut corner is not -3 dB" + at);
+        const float octave = cutGain (false, rate, 5000.0, 10000.0);
+        check (octave < -23.0f && octave > -31.0f, "high cut is not 24 dB an octave" + at);
+        check (std::abs (cutGain (false, rate, 5000.0, 500.0)) < 0.1f, "high cut colours the pass band" + at);
+    }
+
+    // In the plug-in: the cuts act on the amp's output, an inverted copy of the same cabinet cancels, and the
+    // level does not depend on the sample rate.
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    p.setCurrentProgram (0);
+    const double e = 82.41;
+    std::vector<float> flat, lowCut, highCut;
+    const auto reference = run (p, false, fs, 512, 1.5, &flat);
+    setParam (p, "cabLoCut", 1.0f);
+    run (p, false, fs, 512, 1.5, &lowCut);
+    setParam (p, "cabLoCut", 0.0f);
+    setParam (p, "cabHiCut", 0.0f);
+    run (p, false, fs, 512, 1.5, &highCut);
+    setParam (p, "cabHiCut", 1.0f);
+    const auto moved = [&] (const std::vector<float>& with, double hz) { return db (toneHann (with, hz, fs) / toneHann (flat, hz, fs)); };
+    const float lowFall = moved (lowCut, e), lowKeep = moved (lowCut, e * 18.0);            // 82 Hz, 1.5 kHz
+    const float highFall = moved (highCut, e * 49.0), highKeep = moved (highCut, e * 4.0);  // 4 kHz, 330 Hz
+    std::cout << "cabinet cuts: low cut at 400 Hz moves 82 Hz by " << juce::String (lowFall, 1) << " dB and 1.5 kHz by " << juce::String (lowKeep, 1)
+              << " dB; high cut at 2 kHz moves 4 kHz by " << juce::String (highFall, 1) << " dB and 330 Hz by " << juce::String (highKeep, 1) << " dB" << std::endl;
+    check (lowFall < -45.0f && std::abs (lowKeep) < 1.0f, "low cut does not act on the output as expected");
+    check (highFall < -22.0f && highFall > -28.0f && std::abs (highKeep) < 1.0f, "high cut does not act on the output as expected");
+
+    setParam (p, "cabB", 0.0f);   // the same cabinet in both slots
+    setParam (p, "cabMix", 0.5f);
+    const auto doubled = run (p, false);
+    setParam (p, "cabPhaseB", 1.0f);
+    const auto cancelled = run (p, false);
+    check (std::abs (db (doubled.rms / reference.rms)) < 0.1f, "two copies of one cabinet do not blend to the same level");
+    check (cancelled.rms < 1.0e-4f * doubled.rms, "an inverted copy of the same cabinet does not cancel");
+    setParam (p, "micB", 1.0f);   // a different mic on B no longer cancels
+    check (run (p, false).rms > 0.02f * doubled.rms, "a different mic on cabinet B still cancels");
+
+    p.setCurrentProgram (0);
+    for (double rate : { 44100.0, 96000.0 })
+    {
+        const float diff = db (run (p, false, rate).rms / reference.rms);
+        std::cout << "level at " << juce::roundToInt (rate) << " Hz against 48 kHz: " << juce::String (diff, 2) << " dB" << std::endl;
+        check (std::abs (diff) < 1.0f, "output level depends on the sample rate");
+    }
+
+    // A loaded impulse response replaces the built-in cabinet: here a copy of one, saved at another sample rate.
+    {
+        setParam (p, "cabA", 2.0f);
+        const auto builtIn = run (p, false);
+        const auto file = writeTestIR (lev::makeCabIR (2, 44100.0), 44100.0);
+        check (file.existsAsFile(), "could not write the test impulse response");
+        proc.setUserIR (0, file);
+        setParam (p, "cabA", (float) LeviathanProcessor::userCabIndex());
+        const auto loaded = run (p, false);
+        check (proc.cabUsesFile (0) && ! proc.cabUsesFile (1), "a loaded impulse response is not reported for its slot");
+        check (std::abs (db (loaded.rms / builtIn.rms)) < 0.5f,
+               "a loaded copy of a cabinet plays " + juce::String (db (loaded.rms / builtIn.rms), 2) + " dB away from the built-in one");
+        proc.setUserIR (0, {});
+        file.deleteFile();
+        p.setCurrentProgram (0);
+        run (p, false, fs, 512, 0.2);
+    }
+
+    // The built-in cabinets follow the mic controls.
+    check (! proc.cabUsesFile (0) && ! proc.cabUsesFile (1), "a built-in cabinet reports a loaded impulse response");
+    setParam (p, "micPosA", 0.9f);
+    check (std::abs (proc.micSetup (0).position - 0.9f) < 1.0e-4f && proc.micSetup (1).type == 0, "mic setup does not follow its parameters");
+    p.setCurrentProgram (0);
+    check (std::abs (proc.micSetup (0).position - 0.3f) < 1.0e-4f, "choosing a preset does not put the mic back");
+}
+
+// A session saved by 0.1.0 has none of the newer parameters: loading it must put them at their defaults.
+void oldSessionTests (juce::AudioProcessor& p)
+{
+    juce::MemoryBlock now;
+    p.setCurrentProgram (3);
+    p.getStateInformation (now);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (now.getData(), (int) now.getSize());
+    check (xml != nullptr, "state is not XML");
+    if (xml == nullptr)
+        return;
+    juce::Array<juce::XmlElement*> newer;
+    for (auto* e : xml->getChildIterator())
+        if (e->hasAttribute ("id") && ! releasedParams().contains (e->getStringAttribute ("id")))
+            newer.add (e);
+    check (newer.size() > 20, "expected the state to hold the newer parameters");
+    for (auto* e : newer)
+        xml->removeChildElement (e, true);
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+
+    for (auto* id : { "channel", "micA", "micPosB", "cabLoCut", "cabHiCut", "cabPhaseB", "compOn", "delayOn", "eq2" })
+        setParam (p, id, 0.37f);
+    setParam (p, "gain", 2.0f);
+    p.setStateInformation (old.getData(), (int) old.getSize());
+    for (auto* param : p.getParameters())
+        if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+            if (! releasedParams().contains (rp->getParameterID()))
+                check (std::abs (rp->getValue() - rp->getDefaultValue()) < 1.0e-6f, "old session leaves " + rp->getParameterID() + " as it was set");
+    check (std::abs (dynamic_cast<LeviathanProcessor&> (p).apvts.getRawParameterValue ("gain")->load() - 7.0f) < 0.01f, "old session does not restore its own parameters");
 }
 
 void userPresetTests (juce::AudioProcessor& p)
@@ -736,6 +1068,8 @@ int main (int argc, char** argv)
     tunerTests();
     transposeTests();
     userPresetTests (*p);
+    cabinetTests (*p);
+    oldSessionTests (*p);
     suppressorTests();
     overdriveTests();
     phaserTests();
@@ -797,11 +1131,56 @@ int main (int argc, char** argv)
             check (juce::PNGImageFormat().writeImageToStream (img, out), juce::String ("write ") + name);
         };
 
-        static const char* const files[] = { "front.png", "rear.png", "pedals.png", "pedals2.png" };
-        for (int v = 0; v < 4; ++v)
+        // A moment of playing, so the meters and reduction bars show something, then one tick of the editor's timer.
+        p->prepareToPlay (48000.0, 512);
+        juce::Thread::sleep (150);
+        auto play = [&]
         {
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < 30; ++b)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float x = 0.5f * stringTone (110.0, b * 512 + i, 48000.0);
+                    buf.setSample (0, i, x);
+                    buf.setSample (1, i, x);
+                }
+                p->processBlock (buf, midi);
+            }
+            editor->refreshNow();
+        };
+
+        static const char* const files[] = { "front.png", "rear.png", "cab.png", "pedals.png", "pedals2.png" };
+        for (int v = 0; v < AmpPanel::numViews; ++v)
+        {
+            if (v == 2)   // cabinet page: a ribbon further back on B, blended in, with both cuts set
+            {
+                setParam (*p, "cabB", 3.0f);        setParam (*p, "cabMix", 0.4f);
+                setParam (*p, "micB", 1.0f);        setParam (*p, "micPosB", 0.7f);     setParam (*p, "micDistB", 0.5f);
+                setParam (*p, "cabLoCut", 0.5f);    setParam (*p, "cabHiCut", 0.75f);
+                p->prepareToPlay (48000.0, 512);
+            }
             editor->showView (v);
+            play();
             save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), files[v]);
+            if (v == 2)
+            {
+                // The same page with an impulse response loaded into A: its mic controls rest.
+                auto& proc = dynamic_cast<LeviathanProcessor&> (*p);
+                const auto file = writeTestIR (lev::makeCabIR (5, 44100.0, mic (2, 0.6f, 0.8f)), 44100.0);
+                proc.setUserIR (0, file);
+                setParam (*p, "cabA", (float) LeviathanProcessor::userCabIndex());
+                p->prepareToPlay (48000.0, 512);
+                juce::Thread::sleep (150);
+                play();
+                save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "cab-file.png");
+                proc.setUserIR (0, {});
+                file.deleteFile();
+                p->setCurrentProgram (0);
+                p->prepareToPlay (48000.0, 512);
+                juce::Thread::sleep (150);
+            }
         }
 
         // Tuner over the amp face, reading a low E that is a few cents flat.
@@ -854,7 +1233,7 @@ int main (int argc, char** argv)
         for (auto corner : { juce::Point<int> (4, 4), juce::Point<int> (4, full.getHeight() - 5),   // letterbox bars (the resize grip sits bottom right)
                              juce::Point<int> (8, full.getHeight() / 2) })                                          // beside the amp
             check (full.getPixelAt (corner.x, corner.y) == juce::Colours::black, "full screen backdrop is black");
-        for (int v = 1; v < 4; ++v)
+        for (int v = 1; v < AmpPanel::numViews; ++v)
         {
             editor->showView (v);
             const auto t1 = juce::Time::getMillisecondCounterHiRes();

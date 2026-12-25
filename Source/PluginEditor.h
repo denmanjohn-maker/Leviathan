@@ -1,6 +1,8 @@
 #pragma once
 
 #include <juce_gui_extra/juce_gui_extra.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <complex>
 #include "PluginProcessor.h"
 #include "Artwork.h"
 
@@ -12,6 +14,7 @@ public:
                            float endAngle, juce::Slider&) override;
     void drawToggleButton (juce::Graphics&, juce::ToggleButton&, bool highlighted, bool down) override;
     juce::Font getTextButtonFont (juce::TextButton&, int buttonHeight) override;
+    void drawButtonText (juce::Graphics&, juce::TextButton&, bool highlighted, bool down) override;
     void drawLinearSlider (juce::Graphics&, int x, int y, int w, int h, float pos, float minPos, float maxPos,
                            juce::Slider::SliderStyle, juce::Slider&) override;
 
@@ -28,7 +31,8 @@ public:
     ~AmpPanel() override;
 
     void paint (juce::Graphics&) override;
-    void showView (int index) { setView ((View) juce::jlimit (0, 3, index)); }   // 0 amp front, 1 rear, 2 and 3 pedals
+    void showView (int index) { setView ((View) juce::jlimit (0, numViews - 1, index)); }   // 0 amp front, 1 rear, 2 cabinets, 3 and 4 pedals
+    static constexpr int numViews = 5;
     void showTuner (bool);
     void refreshNow() { timerCallback(); }   // what the 30 Hz timer does; for headless rendering
     void setArtScale (float pixelsPerDesignUnit);
@@ -39,7 +43,23 @@ public:
 
 private:
     using APVTS = juce::AudioProcessorValueTreeState;
-    enum View { front, back, pedals, pedals2, always };   // pedals: in front of the amp; pedals2: after it
+    enum View { front, back, cab, pedals, pedals2, always };   // pedals: in front of the amp; pedals2: after it
+
+    // Response curves of the cabinet page: each cabinet as miked, and what leaves the cabinet section.
+    struct CabGraph
+    {
+        static constexpr int points = 150;
+        static float hz (int i) { return 20.0f * std::pow (1000.0f, (float) i / (float) (points - 1)); }   // 20 Hz .. 20 kHz
+
+        std::array<std::array<std::complex<float>, points>, 2> response {};   // at the level the convolver plays it
+        std::array<std::array<float, points>, 3> db {};                         // A, B, output
+        // what `response` was worked out for
+        std::array<int, 2> index { -1, -1 };
+        std::array<lev::MicSetup, 2> mic;
+        std::array<juce::File, 2> file;
+        std::array<bool, 2> fromFile { false, false };
+        double sampleRate = 0.0;
+    };
 
     struct Labelled { juce::Component* comp; juce::String text; View view; bool below; };
 
@@ -57,6 +77,9 @@ private:
     void chooseIR (int slot);
     void refreshIRButtons();
     void drawTubes (juce::Graphics&) const;
+    void updateCabGraph();
+    void drawCabWindow (juce::Graphics&) const;
+    void drawMicScene (juce::Graphics&, juce::Rectangle<float>, int slot) const;
     void drawPedalLights (juce::Graphics&) const;
     void renderBase();
     void renderViewArt();
@@ -83,7 +106,7 @@ private:
     juce::ComboBox presetBox;
     juce::StringArray userPresets;       // as listed in the preset menu
     int presetStamp = -1;
-    std::array<juce::TextButton, 4> viewButtons;
+    std::array<juce::TextButton, numViews> viewButtons;
     std::array<juce::TextButton, 3> channelButtons;
     juce::TextButton saveButton, tunerButton;
     std::unique_ptr<juce::Component> tunerDisplay;
@@ -94,6 +117,9 @@ private:
     int clipIn = 0, clipOut = 0, pitchMisses = 0;   // timer ticks left / since
     float centsSm = 0.0f;
     std::array<juce::TextButton, 2> irButtons;
+    std::array<juce::File, 2> irShown;                               // the file each LOAD IR button is named after
+    std::array<std::array<juce::Component*, 3>, 2> micControls {};   // per cabinet: mic, position, distance
+    CabGraph cabGraph;
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AmpPanel)

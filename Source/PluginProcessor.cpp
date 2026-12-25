@@ -25,11 +25,66 @@ void addKnob (Layout& l, const char* id, const char* name, float def)
                                                         juce::NormalisableRange<float> (0.0f, 11.0f, 0.01f), def));
 }
 
-void addUnit (Layout& l, const char* id, const char* name, float def)
+// A 0..1 control shown in the unit it works in. Only the read-out changes: the stored value stays 0..1,
+// so sessions and automation are unaffected. `toReal` must rise or fall steadily across the travel.
+struct Scale
 {
-    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
-                                                        juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), def));
+    std::function<float (float)> toReal;
+    const char* unit = "";
+    float offAt = -1.0f;   // the end of the travel (0 or 1) that reads "Off", if there is one
+};
+
+juce::String formatReal (float x, const juce::String& unit)
+{
+    if (unit == "Hz")
+        return x >= 1000.0f ? juce::String (x / 1000.0f, x >= 10000.0f ? 1 : 2) + " kHz"
+                            : x >= 100.0f ? juce::String (juce::roundToInt (x)) + " Hz" : juce::String (x, 1) + " Hz";
+    if (unit == "ms")
+        return x >= 1000.0f ? juce::String (x / 1000.0f, 2) + " s"
+                            : x >= 100.0f ? juce::String (juce::roundToInt (x)) + " ms" : juce::String (x, 1) + " ms";
+    if (unit == "%")
+        return juce::String (juce::roundToInt (x)) + " %";
+    if (unit == "dB")
+        return (x > 0.049f ? "+" : "") + juce::String (std::abs (x) < 0.05f ? 0.0f : x, 1) + " dB";
+    return juce::String (x, 1) + (unit.isEmpty() ? juce::String() : " " + unit);
 }
+
+// Typed text back to the 0..1 value: "120", "120 Hz", "2.5 kHz", "1.2 s", "off".
+float unitFromText (const Scale& scale, const juce::String& text)
+{
+    const auto t = text.trim().toLowerCase();
+    if (scale.offAt >= 0.0f && t.startsWith ("off"))
+        return scale.offAt;
+
+    float x = t.getFloatValue();
+    if (t.endsWith ("khz") || (juce::String (scale.unit) == "ms" && t.endsWith ("s") && ! t.endsWith ("ms")))
+        x *= 1000.0f;
+
+    const bool rising = scale.toReal (1.0f) > scale.toReal (0.0f);
+    float lo = 0.0f, hi = 1.0f;
+    for (int i = 0; i < 24; ++i)
+    {
+        const float mid = 0.5f * (lo + hi);
+        ((scale.toReal (mid) < x) == rising ? lo : hi) = mid;
+    }
+    return 0.5f * (lo + hi);
+}
+
+void addUnit (Layout& l, const char* id, const char* name, float def, Scale scale = {})
+{
+    juce::AudioParameterFloatAttributes attributes;
+    if (scale.toReal != nullptr)
+        attributes = attributes.withStringFromValueFunction ([scale] (float v, int)
+                                   {
+                                       const bool off = scale.offAt >= 0.0f && std::abs (v - scale.offAt) < 0.0005f;
+                                       return off ? juce::String ("Off") : formatReal (scale.toReal (v), scale.unit);
+                                   })
+                               .withValueFromStringFunction ([scale] (const juce::String& text) { return unitFromText (scale, text); });
+    l.add (std::make_unique<juce::AudioParameterFloat> (pid (id), name,
+                                                        juce::NormalisableRange<float> (0.0f, 1.0f, 0.001f), def, attributes));
+}
+
+const Scale percent { [] (float v) { return 100.0f * v; }, "%" };
 
 void addDb (Layout& l, const char* id, const char* name)
 {
@@ -310,6 +365,18 @@ Layout LeviathanProcessor::createLayout()
     addUnit (l, "resB", "Resonance B", 0.5f);
     addSwitch (l, "irBypass", "IR Bypass", false);
 
+    const juce::StringArray mics { "Dynamic", "Ribbon", "Condenser" };
+    const Scale inches { [] (float v) { return lev::MicSetup::inches (v); }, "in" };
+    addChoice (l, "micA", "Mic A", mics, 0);
+    addUnit (l, "micPosA", "Mic A Position", 0.3f, percent);     // 0 % dust cap .. 100 % edge of the cone
+    addUnit (l, "micDistA", "Mic A Distance", 0.1f, inches);
+    addChoice (l, "micB", "Mic B", mics, 0);
+    addUnit (l, "micPosB", "Mic B Position", 0.3f, percent);
+    addUnit (l, "micDistB", "Mic B Distance", 0.1f, inches);
+    addUnit (l, "cabLoCut", "Cabinet Low Cut", 0.0f, { [] (float v) { return lev::CutFilter::lowCutHz (v); }, "Hz", 0.0f });
+    addUnit (l, "cabHiCut", "Cabinet High Cut", 1.0f, { [] (float v) { return lev::CutFilter::highCutHz (v); }, "Hz", 1.0f });
+    addSwitch (l, "cabPhaseB", "Cabinet B Polarity Invert", false);
+
     addSwitch (l, "punch", "Punch", false);
     addChoice (l, "routing", "Routing", { "Mono", "Stereo", "Wide" }, 0);
     addChoice (l, "os", "Oversampling", { "1x", "2x", "4x", "8x" }, 2);
@@ -330,6 +397,8 @@ LeviathanProcessor::LeviathanProcessor()
 
     for (auto& d : cabDirty)
         d = false;
+    for (auto& f : cabFromFile)
+        f = false;
 
     startTimerHz (15);
 }
@@ -398,28 +467,47 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     work.setSize (2, maxBlock);
     cabB.setSize (2, maxBlock);
 
-    for (auto* s : { &inGain, &outGain, &cabLevel, &cabMix })
+    // The convolver normalises each impulse response by its energy, which grows with the sample rate.
+    rateTrim = (float) std::sqrt (48000.0 / sampleRate);
+
+    for (auto* s : { &inGain, &outGain, &cabLevel, &cabMix, &cabPolarity })
         s->reset (sampleRate, 0.03);
     inGain.setCurrentAndTargetValue (lev::dbToGain (raw ("input")));
     outGain.setCurrentAndTargetValue (lev::dbToGain (raw ("output")));
-    cabLevel.setCurrentAndTargetValue (lev::dbToGain ((raw ("amplitude") - 0.5f) * 24.0f));
+    cabLevel.setCurrentAndTargetValue (lev::dbToGain ((raw ("amplitude") - 0.5f) * 24.0f) * rateTrim);
     cabMix.setCurrentAndTargetValue (raw ("cabMix"));
+    cabPolarity.setCurrentAndTargetValue (raw ("cabPhaseB") > 0.5f ? -1.0f : 1.0f);
+    loCutWasOn = hiCutWasOn = false;
+    cutGlide = 1.0f - std::exp (-32.0f / (0.015f * (float) sampleRate));
 
     timerCallback();
+}
+
+lev::MicSetup LeviathanProcessor::micSetup (int slot) const
+{
+    lev::MicSetup mic;
+    mic.type = (int) raw (slot == 0 ? "micA" : "micB");
+    mic.position = raw (slot == 0 ? "micPosA" : "micPosB");
+    mic.distance = raw (slot == 0 ? "micDistA" : "micDistB");
+    return mic;
 }
 
 void LeviathanProcessor::loadCab (int slot)
 {
     const int index = (int) raw (slot == 0 ? "cabA" : "cabB");
+    const auto mic = micSetup (slot);
+    const bool fromFile = index == userCabIndex() && userIR[(size_t) slot].existsAsFile();
     loadedCab[(size_t) slot] = index;
+    loadedMic[(size_t) slot] = mic;
+    cabFromFile[(size_t) slot] = fromFile;
     cabDirty[(size_t) slot] = false;
     auto& conv = cabs[(size_t) slot];
     using C = juce::dsp::Convolution;
 
-    if (index == userCabIndex() && userIR[(size_t) slot].existsAsFile())
+    if (fromFile)
         conv.loadImpulseResponse (userIR[(size_t) slot], C::Stereo::no, C::Trim::yes, 0, C::Normalise::yes);
     else
-        conv.loadImpulseResponse (lev::makeCabIR (index == userCabIndex() ? 0 : index, sampleRate), sampleRate,
+        conv.loadImpulseResponse (lev::makeCabIR (index == userCabIndex() ? 0 : index, sampleRate, mic), sampleRate,
                                   C::Stereo::no, C::Trim::no, C::Normalise::yes);
 }
 
@@ -432,8 +520,12 @@ void LeviathanProcessor::setUserIR (int slot, const juce::File& file)
 void LeviathanProcessor::timerCallback()
 {
     for (int slot = 0; slot < 2; ++slot)
-        if (cabDirty[(size_t) slot].load() || (int) raw (slot == 0 ? "cabA" : "cabB") != loadedCab[(size_t) slot])
+    {
+        const auto i = (size_t) slot;
+        const bool micMoved = ! cabFromFile[i].load() && ! micSetup (slot).matches (loadedMic[i]);
+        if (cabDirty[i].load() || (int) raw (slot == 0 ? "cabA" : "cabB") != loadedCab[i] || micMoved)
             loadCab (slot);
+    }
 
     const int factor = (int) raw ("os");
     const int latency = factor == 0 ? 0 : juce::roundToInt (oversamplers[(size_t) factor - 1]->getLatencyInSamples());
@@ -669,13 +761,16 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
         cabs[1].process (juce::dsp::ProcessContextReplacing<float> (b));
 
         cabMix.setTargetValue (raw ("cabMix"));
-        cabLevel.setTargetValue (lev::dbToGain ((raw ("amplitude") - 0.5f) * 24.0f));
+        cabLevel.setTargetValue (lev::dbToGain ((raw ("amplitude") - 0.5f) * 24.0f) * rateTrim);
+        cabPolarity.setTargetValue (raw ("cabPhaseB") > 0.5f ? -1.0f : 1.0f);   // glides through zero: no click
         for (int i = 0; i < n; ++i)
         {
-            const float m = cabMix.getNextValue(), g = cabLevel.getNextValue();
+            const float m = cabMix.getNextValue(), g = cabLevel.getNextValue(), polarity = cabPolarity.getNextValue();
             for (int ch = 0; ch < 2; ++ch)
-                io[ch][i] = g * (io[ch][i] + m * (bPtr[ch][i] - io[ch][i]));
+                io[ch][i] = g * (io[ch][i] + m * (polarity * bPtr[ch][i] - io[ch][i]));
         }
+
+        applyCabFilters (io, n);
     }
 
     if (routing == 2)
@@ -753,6 +848,57 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
     }
     outputLevel = juce::jmax (peak, outputLevel.load() * 0.9f);
     meterOut = juce::jmax (peak, meterOut.load() * meterDecay);
+}
+
+// Low and high cut after the cabinet blend. Each is skipped altogether at its Off end; between settings the
+// corner glides, with the coefficients refreshed every 32 samples.
+void LeviathanProcessor::applyCabFilters (float* const* io, int n)
+{
+    const float loTarget = raw ("cabLoCut"), hiTarget = raw ("cabHiCut");
+    const bool loOn = lev::CutFilter::lowCutOn (loTarget), hiOn = lev::CutFilter::highCutOn (hiTarget);
+
+    if (loOn && ! loCutWasOn)
+    {
+        loCutNow = loTarget;
+        for (auto& f : cabLoCut) { f.reset(); f.set (true, sampleRate, lev::CutFilter::lowCutHz (loCutNow)); }
+    }
+    if (hiOn && ! hiCutWasOn)
+    {
+        hiCutNow = hiTarget;
+        for (auto& f : cabHiCut) { f.reset(); f.set (false, sampleRate, lev::CutFilter::highCutHz (hiCutNow)); }
+    }
+    loCutWasOn = loOn;
+    hiCutWasOn = hiOn;
+    if (! loOn && ! hiOn)
+        return;
+
+    const auto glide = [this] (float& now, float target)
+    {
+        if (std::abs (target - now) < 1.0e-6f)
+            return false;
+        now += cutGlide * (target - now);
+        if (std::abs (target - now) < 1.0e-4f)
+            now = target;
+        return true;
+    };
+
+    for (int start = 0; start < n; start += 32)
+    {
+        const int end = juce::jmin (n, start + 32);
+        if (loOn && glide (loCutNow, loTarget))
+            for (auto& f : cabLoCut) f.set (true, sampleRate, lev::CutFilter::lowCutHz (loCutNow));
+        if (hiOn && glide (hiCutNow, hiTarget))
+            for (auto& f : cabHiCut) f.set (false, sampleRate, lev::CutFilter::highCutHz (hiCutNow));
+
+        for (size_t ch = 0; ch < 2; ++ch)
+            for (int i = start; i < end; ++i)
+            {
+                float x = io[ch][i];
+                if (loOn) x = cabLoCut[ch].process (x);
+                if (hiOn) x = cabHiCut[ch].process (x);
+                io[ch][i] = x;
+            }
+    }
 }
 
 //==============================================================================
@@ -899,7 +1045,18 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
         if (! state.isValid())
             return;
 
+        // A session saved by an earlier version knows nothing of the parameters added since: those take their
+        // defaults (which leave the sound as that version had it) instead of keeping whatever is set now.
+        juce::StringArray known;
+        for (const auto& child : state)
+            known.add (child.getProperty ("id").toString());
+
         apvts.replaceState (state);
+        for (auto* param : getParameters())
+            if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (param))
+                if (! known.contains (rp->getParameterID()))
+                    rp->setValueNotifyingHost (rp->getDefaultValue());
+
         currentProgram = juce::jlimit (0, getNumPrograms() - 1, (int) state.getProperty ("program", 0));
         currentUserPreset = state.getProperty ("userPreset").toString();
         ++presetStamp;

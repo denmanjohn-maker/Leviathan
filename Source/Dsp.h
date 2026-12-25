@@ -5,6 +5,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace lev
 {
@@ -294,35 +295,113 @@ inline const std::array<CabVoicing, 8>& cabVoicings()
     return v;
 }
 
-inline juce::AudioBuffer<float> makeCabIR (int index, double sampleRate)
+// How a cabinet is miked. The built-in cabinets were voiced with the setup below (a dynamic mic close to the
+// grille, a little off the dust cap), and every setting is modelled as a change from it, so that setup
+// reproduces those voicings sample for sample.
+struct MicSetup
+{
+    enum Type { dynamic, ribbon, condenser };
+
+    int type = dynamic;
+    float position = 0.3f;   // 0 = centre of the dust cap ... 1 = edge of the cone
+    float distance = 0.1f;   // 0 = against the grille ... 1 = 12 inches back
+
+    static float inches (float distance) { return 12.0f * juce::jlimit (0.0f, 1.0f, distance); }
+
+    bool matches (const MicSetup& o) const
+    {
+        return type == o.type && std::abs (position - o.position) < 0.0005f && std::abs (distance - o.distance) < 0.0005f;
+    }
+};
+
+inline juce::AudioBuffer<float> makeCabIR (int index, double sampleRate, MicSetup mic = {})
 {
     const auto& v = cabVoicings()[(size_t) juce::jlimit (0, (int) cabVoicings().size() - 1, index)];
     const float fs = (float) sampleRate;
     const int n = juce::jmax (256, (int) (sampleRate * 0.045));
 
+    // Offsets from the reference setup. They are exactly zero there, so every stage added below drops out.
+    const auto offset = [] (float value, float reference)
+    {
+        const float d = juce::jlimit (0.0f, 1.0f, value) - reference;
+        return std::abs (d) < 1.0e-4f ? 0.0f : d;
+    };
+    const float back = offset (mic.distance, 0.1f);     // -0.1 against the grille .. 0.9 at twelve inches
+    const float away = juce::jmax (0.0f, back);
+    const float towardsEdge = offset (mic.position, 0.3f) * (1.0f - 0.5f * away);   // further back the mic hears the whole cone
+
+    // Character of each microphone, relative to the dynamic the cabinets were voiced with.
+    struct MicVoice { float hpScale, lowDb, presence, airHz, airDb, lpScale, proximityDb; };
+    static const MicVoice voices[] = {
+        { 1.0f, 0.0f, 1.0f,  5000.0f,  0.0f, 1.0f,   7.0f },   // dynamic
+        { 0.9f, 3.0f, 0.55f, 4500.0f, -5.0f, 0.9f,  10.0f },   // ribbon: full lows, strong proximity effect, soft top
+        { 0.8f, 1.5f, 0.75f, 6500.0f,  3.5f, 1.3f,   5.0f },   // condenser: extended at both ends, flatter presence
+    };
+    const auto& m = voices[juce::jlimit (0, 2, mic.type)];
+
+    // Towards the edge the cone gives less top and presence and more low-mid body; with distance its peaks and
+    // notches even out and the proximity bass falls away.
+    const float presDb = v.presDb * m.presence * (1.0f - 0.6f * towardsEdge) * (1.0f - 0.25f * away);
+    const float notchDb = v.notchDb * (1.0f - 0.6f * away);
+    const float lpHz = v.lpHz * m.lpScale * std::pow (2.0f, -0.35f * towardsEdge);
+    const float lowDb = m.lowDb - m.proximityDb * back;
+    const float bodyDb = 3.0f * towardsEdge;
+    const float edgeDb = -9.0f * towardsEdge;
+
     juce::AudioBuffer<float> ir (1, n);
     auto* d = ir.getWritePointer (0);
 
-    Biquad hp, res, mid, pres, notch, lp1, lp2;
-    hp.highpass (fs, v.hpHz, 0.9f);
+    Biquad hp, res, mid, pres, notch, lp1, lp2, low, body, edge, air;
+    hp.highpass (fs, v.hpHz * m.hpScale, 0.9f);
     res.peak (fs, v.resHz, 1.4f, v.resDb);
     mid.peak (fs, v.midHz, 0.7f, v.midDb);
-    pres.peak (fs, v.presHz, 1.2f, v.presDb);
-    notch.peak (fs, v.notchHz, 3.0f, v.notchDb);
-    lp1.lowpass (fs, v.lpHz, 0.9f);
-    lp2.lowpass (fs, v.lpHz * 1.15f, 0.6f);
+    pres.peak (fs, v.presHz, 1.2f, presDb);
+    notch.peak (fs, v.notchHz, 3.0f, notchDb);
+    lp1.lowpass (fs, lpHz, 0.9f);
+    lp2.lowpass (fs, lpHz * 1.15f, 0.6f);
+    low.lowShelf (fs, 180.0f, lowDb);
+    body.peak (fs, 280.0f, 0.7f, bodyDb);
+    edge.highShelf (fs, 2800.0f, edgeDb);
+    air.highShelf (fs, m.airHz, m.airDb);
+    const bool useLow = std::abs (lowDb) > 0.0f, useBody = std::abs (bodyDb) > 0.0f,
+               useEdge = std::abs (edgeDb) > 0.0f, useAir = std::abs (m.airDb) > 0.0f;
 
     for (int i = 0; i < n; ++i)
     {
         float x = i == 0 ? 1.0f : 0.0f;
         x = lp2.process (lp1.process (notch.process (pres.process (mid.process (res.process (hp.process (x)))))));
+        if (useLow)  x = low.process (x);
+        if (useBody) x = body.process (x);
+        if (useEdge) x = edge.process (x);
+        if (useAir)  x = air.process (x);
         d[i] = x;
     }
 
     // Second "mic" path: a short delayed copy gives the comb colouration of a real mic'd cone.
     const int delay = juce::jmax (1, (int) (v.micDelayMs * 0.001f * fs));
+    const float comb = v.micAmount * (1.0f - 0.5f * away);
     for (int i = n - 1; i >= delay; --i)
-        d[i] += v.micAmount * d[i - delay];
+        d[i] += comb * d[i - delay];
+
+    // What the room adds as the mic backs away: a bounce off the floor, then a few sparse, darker reflections.
+    // The direct sound keeps its place in time, so two cabinets stay aligned when they are blended.
+    if (away > 0.0f)
+    {
+        const std::vector<float> direct (d, d + n);
+        const float metres = MicSetup::inches (mic.distance) * 0.0254f;
+        const float bounceMs = (std::sqrt (metres * metres + 0.64f) - metres) / 343.0f * 1000.0f;   // floor 0.4 m below the mic
+        struct Tap { float ms, gain, lpHz; };
+        const Tap taps[] = { { bounceMs, 0.28f, 1800.0f }, { 4.3f, -0.10f, 3000.0f }, { 7.9f, 0.085f, 2400.0f },
+                             { 12.7f, -0.065f, 2000.0f }, { 18.1f, 0.05f, 1600.0f }, { 24.6f, -0.035f, 1300.0f } };
+        for (const auto& t : taps)
+        {
+            OnePole dull;
+            dull.setCutoff (fs, t.lpHz);
+            const int at = (int) (t.ms * 0.001f * fs);
+            for (int i = 0; i + at < n; ++i)
+                d[i + at] += t.gain * away * dull.lp (direct[(size_t) i]);
+        }
+    }
 
     // Fade the tail so the response ends cleanly.
     const int fade = n / 4;
@@ -331,6 +410,51 @@ inline juce::AudioBuffer<float> makeCabIR (int index, double sampleRate)
 
     return ir;
 }
+
+//==============================================================================
+// 24 dB/octave Butterworth low or high cut after the cabinets. Double precision, so a 20 Hz corner
+// stays accurate and quiet at high sample rates.
+struct CutFilter
+{
+    static float lowCutHz (float unit)  { return 20.0f * std::pow (20.0f, juce::jlimit (0.0f, 1.0f, unit)); }      // 20 Hz .. 400 Hz
+    static float highCutHz (float unit) { return 2000.0f * std::pow (10.0f, juce::jlimit (0.0f, 1.0f, unit)); }    // 2 kHz .. 20 kHz
+    static bool lowCutOn (float unit)   { return unit > 0.0005f; }     // fully down: off
+    static bool highCutOn (float unit)  { return unit < 0.9995f; }     // fully up: off
+
+    void set (bool highpass, double fs, double hz)
+    {
+        const double w = 2.0 * juce::MathConstants<double>::pi * juce::jlimit (10.0, 0.45 * fs, hz) / fs;
+        const double c = std::cos (w), sn = std::sin (w);
+        static const double q[] = { 0.54119610014619698, 1.3065629648763766 };
+        for (size_t k = 0; k < 2; ++k)
+        {
+            auto& st = stage[k];
+            const double al = sn / (2.0 * q[k]), inv = 1.0 / (1.0 + al);
+            st.b0 = (highpass ? 1.0 + c : 1.0 - c) * 0.5 * inv;
+            st.b1 = (highpass ? -(1.0 + c) : 1.0 - c) * inv;
+            st.a1 = -2.0 * c * inv;
+            st.a2 = (1.0 - al) * inv;
+        }
+    }
+
+    float process (float x)
+    {
+        double y = (double) x;
+        for (auto& st : stage)
+        {
+            const double out = st.b0 * y + st.z1;
+            st.z1 = st.b1 * y - st.a1 * out + st.z2;
+            st.z2 = st.b0 * y - st.a2 * out;
+            y = out;
+        }
+        return (float) y;
+    }
+
+    void reset() { for (auto& st : stage) st.z1 = st.z2 = 0.0; }
+
+    struct Stage { double b0 = 1.0, b1 = 0.0, a1 = 0.0, a2 = 0.0, z1 = 0.0, z2 = 0.0; };
+    std::array<Stage, 2> stage;
+};
 
 //==============================================================================
 // Turns a mono amp into a wide double-tracked image: the right side is a slowly

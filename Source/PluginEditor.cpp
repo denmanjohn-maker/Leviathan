@@ -12,6 +12,9 @@ const juce::Rectangle<int> faceArea { 62, 57, 876, 346 };     // front face insi
 const juce::Rectangle<int> windowArea { 85, 76, 830, 174 };   // rear: vent mesh
 const juce::Rectangle<int> frontPlate { 85, 277, 830, 100 };  // brushed control plates
 const juce::Rectangle<int> rearPlate { 85, 262, 830, 122 };
+const juce::Rectangle<int> cabWindow { 85, 76, 830, 150 };    // cabinet page: mics and response curves
+const juce::Rectangle<int> cabPlate { 85, 238, 830, 146 };
+constexpr int cabGroupX[] = { 95, 621 }, cabGroupW = 284;     // the engraved boxes of cabinets A and B
 const juce::Rectangle<int> barArea { 40, 430, 920, 112 };
 const juce::Rectangle<float> meterInArea { 360.0f, 509.0f, 270.0f, 10.0f }, meterOutArea { 672.0f, 509.0f, 270.0f, 10.0f };
 constexpr int eqFaderW = 18, eqFaderY = 142, eqFaderH = 118;
@@ -26,6 +29,15 @@ juce::Font gothicFont (float size)
     static const auto face = juce::Typeface::createSystemTypefaceFor (BinaryData::UnifrakturMaguntiaBook_ttf,
                                                                       BinaryData::UnifrakturMaguntiaBook_ttfSize);
     return juce::Font (juce::FontOptions (face).withHeight (size));
+}
+
+bool isPlateView (int view) { return view <= 2; }   // front, rear and cabinet pages carry brushed plates
+
+// Response of a biquad section at angular frequency w (radians a sample).
+std::complex<double> biquadAt (double b0, double b1, double b2, double a1, double a2, double w)
+{
+    const auto z1 = std::polar (1.0, -w), z2 = std::polar (1.0, -2.0 * w);
+    return (b0 + b1 * z1 + b2 * z2) / (1.0 + a1 * z1 + a2 * z2);
 }
 
 void drawCached (juce::Graphics& g, const juce::Image& img, juce::Rectangle<int> r, int scale)
@@ -181,6 +193,8 @@ void LeviathanLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, in
     const auto c = bounds.getCentre();
     const float angle = startAngle + pos * (endAngle - startAngle);
     const bool numbered = w >= 60, onMetal = slider.getProperties().contains ("metal");
+    if (! slider.isEnabled())
+        g.beginTransparencyLayer (0.3f);   // a control that does nothing just now
     const float tickOut = numbered ? r * 0.80f : r, tickIn = tickOut - r * (numbered ? 0.09f : 0.12f);
     const float kr = numbered ? r * 0.63f : r * 0.70f;
 
@@ -239,12 +253,23 @@ void LeviathanLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, in
     const auto dir = juce::Point<float> (std::sin (angle), -std::cos (angle));
     g.setColour (juce::Colours::white);
     g.drawLine ({ c + dir * (kr * 0.79f), c + dir * (kr * 1.0f) }, juce::jmax (1.5f, kr * 0.13f));
+    if (! slider.isEnabled())
+        g.endTransparencyLayer();
 }
 
 // Buttons are lettered like the panel legends, small enough for the page tabs.
 juce::Font LeviathanLook::getTextButtonFont (juce::TextButton&, int buttonHeight)
 {
     return labelFont (juce::jmin (11.0f, (float) buttonHeight * 0.52f));
+}
+
+// The stock button keeps wide margins for its rounded ends, which cuts short the lettering of the narrow page tabs.
+void LeviathanLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, bool)
+{
+    g.setFont (getTextButtonFont (b, b.getHeight()));
+    g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
+                  .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.5f));
+    g.drawFittedText (b.getButtonText(), b.getLocalBounds().reduced (2, 1), juce::Justification::centred, 1, 0.85f);
 }
 
 void LeviathanLook::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool highlighted, bool)
@@ -371,33 +396,42 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
         labelled.push_back ({ &b, {}, front, false });
     }
 
-    // --- Rear panel
-    addSwitch ("mod", "MOD", back, 105, 284);
-
-    addCombo ("tube", back, 310, 292, 84);
+    // --- Rear panel: the power section
+    addSwitch ("mod", "MOD", back, 112, 300);
+    addCombo ("tube", back, 372, 310, 100);
     labelled.push_back ({ combos.getLast(), "POWER TUBES", back, false });
-    addKnob ("bias", "BIAS", back, 420, 282, 40);
-    addKnob ("sag", "SAG", back, 475, 282, 40);
-    addKnob ("feedback", "FEEDBACK", back, 420, 338, 40);
-    addKnob ("snarl", "SNARL", back, 475, 338, 40);
-    addKnob ("amplitude", "AMPLITUDE", back, 543, 304, 52);
+    addKnob ("bias", "BIAS", back, 517, 296, 56);
+    addKnob ("sag", "SAG", back, 612, 296, 56);
+    addKnob ("feedback", "FEEDBACK", back, 707, 296, 56);
+    addKnob ("snarl", "SNARL", back, 802, 296, 56);
 
-    addCombo ("cabA", back, 620, 284, 118);
-    labelled.push_back ({ combos.getLast(), "CABINET A", back, false });
-    addKnob ("cabMix", "MIX", back, 742, 281, 30);
-    addCombo ("cabB", back, 776, 284, 118);
-    labelled.push_back ({ combos.getLast(), "CABINET B", back, false });
-    addKnob ("resA", "RES A", back, 625, 338, 36);
-    addSwitch ("irBypass", "IR BYPASS", back, 742, 336);
-    addKnob ("resB", "RES B", back, 789, 338, 36);
-
+    // --- Cabinet page: per cabinet its model, an impulse response of your own, the mic and where it stands
     for (int slot = 0; slot < 2; ++slot)
     {
+        const bool a = slot == 0;
+        const int x0 = cabGroupX[slot];
+        addCombo (a ? "cabA" : "cabB", cab, x0 + 8, 264, 148);
+        labelled.push_back ({ combos.getLast(), "MODEL", cab, false });
+        auto& micBox = addCombo (a ? "micA" : "micB", cab, x0 + 164, 264, 112);
+        labelled.push_back ({ &micBox, "MICROPHONE", cab, false });
+
         auto& b = irButtons[(size_t) slot];
-        b.setBounds (slot == 0 ? 668 : 830, 346, 68, 20);
+        b.setBounds (x0 + 8, 330, 104, 20);
         b.onClick = [this, slot] { chooseIR (slot); };
         addChildComponent (b);
+        labelled.push_back ({ &b, "IMPULSE RESPONSE", cab, false });
+
+        auto& position = addKnob (a ? "micPosA" : "micPosB", "POSITION", cab, x0 + 124, 320, 40);
+        auto& distance = addKnob (a ? "micDistA" : "micDistB", "DISTANCE", cab, x0 + 180, 320, 40);
+        addKnob (a ? "resA" : "resB", "RES", cab, x0 + 234, 320, 40);
+        micControls[(size_t) slot] = { &micBox, &position, &distance };
     }
+    addKnob ("cabMix", "MIX", cab, 400, 262, 40);
+    addKnob ("cabLoCut", "LOW CUT", cab, 456, 262, 40);
+    addKnob ("cabHiCut", "HIGH CUT", cab, 512, 262, 40);
+    addKnob ("amplitude", "LEVEL", cab, 568, 262, 40);
+    addSwitch ("cabPhaseB", "PHASE B", cab, 435, 322);
+    addSwitch ("irBypass", "IR BYPASS", cab, 535, 322);
 
     // --- Pedals
     auto foot = [this] (const char* id, View page, int pedal)
@@ -476,13 +510,13 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     presetBox.setBounds (56, 452, 154, 26);
     addAndMakeVisible (presetBox);
 
-    static const char* const viewNames[] = { "AMP", "REAR", "FX 1", "FX 2" };
-    for (int i = 0; i < 4; ++i)
+    static const char* const viewNames[numViews] = { "AMP", "REAR", "CAB", "FX 1", "FX 2" };
+    for (int i = 0; i < numViews; ++i)
     {
         auto& b = viewButtons[(size_t) i];
         b.setButtonText (viewNames[i]);
-        b.setBounds (216 + i * 37, 452, 36, 26);
-        b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < 3 ? juce::Button::ConnectedOnRight : 0));
+        b.setBounds (215 + i * 30, 452, 29, 26);
+        b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < numViews - 1 ? juce::Button::ConnectedOnRight : 0));
         b.onClick = [this, i] { setView ((View) i); };
         addAndMakeVisible (b);
     }
@@ -508,6 +542,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
 
     addCombo ("transpose", always, 256, 501, 64).setTooltip ("Shift the guitar by semitones, to try another tuning without retuning");
 
+    lastBlocks = proc.audioBlocks.load();   // nothing has played since the editor opened: the meters start at rest
     setView (front);
     startTimerHz (30);
 }
@@ -526,7 +561,7 @@ juce::Slider& AmpPanel::addKnob (const char* id, const juce::String& label, View
     s->setRotaryParameters (juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
     s->setPopupDisplayEnabled (true, true, this);
     addChildComponent (s);
-    if (v == front || v == back)
+    if (isPlateView (v))
         s->getProperties().set ("metal", true);   // legends are engraved in black on the plate
     knobAtt.add (new APVTS::SliderAttachment (proc.apvts, id, *s));
     if (auto* param = proc.apvts.getParameter (id))
@@ -640,7 +675,7 @@ juce::ToggleButton& AmpPanel::addSwitch (const char* id, const juce::String& lab
     auto* b = switches.add (new juce::ToggleButton());
     b->setBounds (x, y, 30, 40);
     addChildComponent (b);
-    if (v == front || v == back)
+    if (isPlateView (v))
         b->getProperties().set ("metal", true);
     switchAtt.add (new APVTS::ButtonAttachment (proc.apvts, id, *b));
     labelled.push_back ({ b, label, v, below });
@@ -664,11 +699,11 @@ void AmpPanel::setView (View v)
     view = v;
     for (auto& l : labelled)
         l.comp->setVisible (l.view == always || l.view == view);
-    for (auto& b : irButtons)
-        b.setVisible (view == back);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < numViews; ++i)
         viewButtons[(size_t) i].setToggleState (i == (int) view, juce::dontSendNotification);
     refreshIRButtons();
+    if (view == cab)
+        updateCabGraph();
     repaint();
 }
 
@@ -677,6 +712,7 @@ void AmpPanel::refreshIRButtons()
     for (int slot = 0; slot < 2; ++slot)
     {
         const auto file = proc.getUserIR (slot);
+        irShown[(size_t) slot] = file;
         irButtons[(size_t) slot].setButtonText (file.existsAsFile() ? file.getFileNameWithoutExtension() : "LOAD IR");
     }
 }
@@ -724,6 +760,17 @@ void AmpPanel::timerCallback()
     meterOut = juce::jmax (out, meterOut * 0.93f);
     clipIn = in >= 1.0f ? 45 : juce::jmax (0, clipIn - 1);
     clipOut = out >= 1.0f ? 45 : juce::jmax (0, clipOut - 1);
+
+    // A loaded impulse response has its microphone baked in, so that slot's mic controls rest.
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        for (auto* c : micControls[(size_t) slot])
+            c->setEnabled (! proc.cabUsesFile (slot));
+        if (proc.getUserIR (slot) != irShown[(size_t) slot])   // a session or preset brought its own file
+            refreshIRButtons();
+    }
+    if (view == cab)
+        updateCabGraph();
 
     if (proc.tunerOn.load() != tunerDisplay->isVisible())
         showTuner (proc.tunerOn.load());
@@ -794,6 +841,303 @@ void AmpPanel::drawTubes (juce::Graphics& g) const
         g.setColour (juce::Colour (0xff1a1a1a));
         g.fillRect (juce::Rectangle<float> (cx - w * 0.5f, baseY - 8.0f, w, 14.0f));
     }
+}
+
+//==============================================================================
+// Works out the curves of the cabinet page. A cabinet's response is only recomputed when its model, mic or
+// impulse response changes; mixing, filtering and polarity are applied to the stored responses.
+void AmpPanel::updateCabGraph()
+{
+    auto& graph = cabGraph;
+    const double fs = proc.getSampleRate() > 0.0 ? proc.getSampleRate() : 48000.0;
+    const auto raw = [this] (const char* id) { return proc.apvts.getRawParameterValue (id)->load(); };
+
+    for (int slot = 0; slot < 2; ++slot)
+    {
+        const auto i = (size_t) slot;
+        const int index = (int) raw (slot == 0 ? "cabA" : "cabB");
+        const bool fromFile = proc.cabUsesFile (slot);
+        const auto mic = proc.micSetup (slot);
+        const auto file = fromFile ? proc.getUserIR (slot) : juce::File();
+
+        if (index == graph.index[i] && fromFile == graph.fromFile[i] && file == graph.file[i]
+            && std::abs (fs - graph.sampleRate) < 0.5 && (fromFile || mic.matches (graph.mic[i])))
+            continue;
+        graph.index[i] = index;   graph.fromFile[i] = fromFile;   graph.file[i] = file;   graph.mic[i] = mic;
+
+        // The impulse response as the convolver gets it: a loaded file loses its leading silence.
+        juce::AudioBuffer<float> ir;
+        double rate = fs;
+        if (fromFile)
+        {
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor (file) })
+            {
+                rate = reader->sampleRate;
+                const int length = (int) juce::jmin ((juce::int64) (rate * 2.0), reader->lengthInSamples);
+                juce::AudioBuffer<float> whole (1, juce::jmax (1, length));
+                whole.clear();
+                reader->read (&whole, 0, length, 0, true, false);
+                int start = 0;
+                while (start < length - 1 && std::abs (whole.getSample (0, start)) < 1.0e-4f)
+                    ++start;
+                ir.setSize (1, length - start);
+                ir.copyFrom (0, 0, whole, 0, start, length - start);
+            }
+        }
+        if (ir.getNumSamples() == 0)
+            ir = lev::makeCabIR (index == LeviathanProcessor::userCabIndex() ? 0 : index, fs, mic);
+
+        const auto* d = ir.getReadPointer (0);
+        const int n = ir.getNumSamples();
+        double energy = 0.0;
+        for (int k = 0; k < n; ++k)
+            energy += (double) d[k] * d[k];
+        const double norm = energy > 1.0e-8 ? 0.125 * std::sqrt (48000.0 / rate) / std::sqrt (energy) : 1.0;   // as the convolver normalises it
+
+        const int used = juce::jmin (n, 16384);
+        for (int p = 0; p < CabGraph::points; ++p)
+        {
+            const double w = juce::MathConstants<double>::twoPi * (double) CabGraph::hz (p) / rate;
+            std::complex<double> sum (0.0, 0.0), z (1.0, 0.0);
+            const auto step = std::polar (1.0, -w);
+            if (w < juce::MathConstants<double>::pi)
+                for (int k = 0; k < used; ++k)
+                {
+                    sum += (double) d[k] * z;
+                    z *= step;
+                }
+            graph.response[i][(size_t) p] = std::complex<float> (sum * norm);
+        }
+    }
+    graph.sampleRate = fs;
+
+    // Resonance, blend, polarity and the cut filters, as the processor applies them.
+    lev::Biquad res[2];
+    res[0].peak ((float) fs, 110.0f, 1.2f, (raw ("resA") - 0.5f) * 16.0f);
+    res[1].peak ((float) fs, 110.0f, 1.2f, (raw ("resB") - 0.5f) * 16.0f);
+    const float mix = raw ("cabMix"), polarity = raw ("cabPhaseB") > 0.5f ? -1.0f : 1.0f;
+    const float lo = raw ("cabLoCut"), hi = raw ("cabHiCut");
+    lev::CutFilter loCut, hiCut;
+    loCut.set (true, fs, lev::CutFilter::lowCutHz (lo));
+    hiCut.set (false, fs, lev::CutFilter::highCutHz (hi));
+    const float level = juce::Decibels::gainToDecibels (lev::dbToGain ((raw ("amplitude") - 0.5f) * 24.0f));
+
+    for (int p = 0; p < CabGraph::points; ++p)
+    {
+        const double w = juce::MathConstants<double>::twoPi * (double) CabGraph::hz (p) / fs;
+        std::complex<double> slotResponse[2];
+        for (size_t i = 0; i < 2; ++i)
+            slotResponse[i] = std::complex<double> (graph.response[i][(size_t) p])
+                              * biquadAt (res[i].b0, res[i].b1, res[i].b2, res[i].a1, res[i].a2, w);
+
+        auto out = slotResponse[0] + (double) mix * ((double) polarity * slotResponse[1] - slotResponse[0]);
+        if (lev::CutFilter::lowCutOn (lo))
+            for (const auto& st : loCut.stage) out *= biquadAt (st.b0, st.b1, st.b0, st.a1, st.a2, w);
+        if (lev::CutFilter::highCutOn (hi))
+            for (const auto& st : hiCut.stage) out *= biquadAt (st.b0, st.b1, st.b0, st.a1, st.a2, w);
+
+        // 0 dB on the graph sits about where a cabinet's mid band lands.
+        const auto toDb = [] (double magnitude) { return (float) (20.0 * std::log10 (juce::jmax (1.0e-9, magnitude)) + 10.0); };
+        graph.db[0][(size_t) p] = toDb (std::abs (slotResponse[0]));
+        graph.db[1][(size_t) p] = toDb (std::abs (slotResponse[1]));
+        graph.db[2][(size_t) p] = toDb (std::abs (out)) + level;
+    }
+}
+
+// One cabinet in cross-section with its microphone: how far along the cone it points and how far back it stands.
+void AmpPanel::drawMicScene (juce::Graphics& g, juce::Rectangle<float> box, int slot) const
+{
+    const bool fromFile = proc.cabUsesFile (slot);
+    const auto mic = proc.micSetup (slot);
+    const auto colour = slot == 0 ? silver : blood;
+    const float mirror = slot == 0 ? 1.0f : -1.0f;                     // cabinet B faces the other way
+    const float baffle = slot == 0 ? box.getX() + 52.0f : box.getRight() - 52.0f;
+    const float cy = box.getCentreY() - 13.0f;
+    const auto at = [baffle, cy, mirror] (float x, float y) { return juce::Point<float> (baffle + mirror * x, cy + y); };
+
+    // Speaker: magnet, basket, cone and dust cap, behind the baffle and its grille cloth
+    const auto metal = juce::Colour (0xff7a7c80);
+    g.setColour (juce::Colour (0xff2a2b2e));
+    g.fillRect (juce::Rectangle<float> (at (-46.0f, -17.0f), at (-32.0f, 17.0f)));
+    g.setColour (metal);
+    g.drawRect (juce::Rectangle<float> (at (-46.0f, -17.0f), at (-32.0f, 17.0f)), 1.0f);
+    juce::Path cone;
+    cone.startNewSubPath (at (-5.0f, -46.0f));
+    cone.lineTo (at (-27.0f, -11.0f));
+    cone.quadraticTo (at (-15.0f, 0.0f), at (-27.0f, 11.0f));
+    cone.lineTo (at (-5.0f, 46.0f));
+    g.strokePath (cone, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved));
+    for (float side : { -1.0f, 1.0f })
+    {
+        g.drawLine ({ at (-5.0f, side * 46.0f), at (-32.0f, side * 17.0f) }, 1.0f);            // basket
+        g.fillRect (juce::Rectangle<float> (at (-5.0f, side * 46.0f), at (0.0f, side * 55.0f)));   // baffle board
+    }
+    g.setColour (juce::Colour (0xff4a4c50));
+    const float dots[] = { 1.5f, 2.5f };
+    g.drawDashedLine ({ at (4.0f, -55.0f), at (4.0f, 55.0f) }, dots, 2, 1.5f);                 // grille cloth
+
+    g.setFont (labelFont (8.0f));
+    g.setColour (panelText.withAlpha (0.75f));
+    const auto caption = box.withTop (box.getBottom() - 25.0f).reduced (8.0f, 0.0f);
+    const auto justify = slot == 0 ? juce::Justification::centredLeft : juce::Justification::centredRight;
+    g.setColour (colour);
+    g.drawText (slot == 0 ? "CABINET A" : "CABINET B",
+                juce::Rectangle<float> (at (14.0f, 0.0f).x, box.getY() + 5.0f, 0.0f, 12.0f).withSizeKeepingCentre (0.0f, 12.0f)
+                    .withLeft (slot == 0 ? baffle + 14.0f : baffle - 114.0f).withWidth (100.0f), justify);
+    g.setColour (panelText.withAlpha (0.75f));
+
+    if (fromFile)   // its microphone is part of the recording
+    {
+        g.drawText ("LOADED IMPULSE RESPONSE", caption.withHeight (11.0f), justify);
+        g.drawText (proc.getUserIR (slot).getFileNameWithoutExtension().toUpperCase(), caption.withTop (caption.getY() + 11.0f).withHeight (11.0f), justify);
+        return;
+    }
+
+    // Microphone: its tip against the cloth at zero, twelve inches back at full travel; up the cone towards the edge
+    const float tipX = 7.0f + lev::MicSetup::inches (mic.distance) * 7.4f, tipY = -42.0f * juce::jlimit (0.0f, 1.0f, mic.position);
+    const float dashes[] = { 2.0f, 3.0f };
+    g.setColour (colour.withAlpha (0.45f));
+    g.drawDashedLine ({ at (tipX, tipY), at (-10.0f - 16.0f * (1.0f - juce::jlimit (0.0f, 1.0f, mic.position)), tipY) }, dashes, 2, 1.0f);   // where it points
+
+    const auto part = [&] (float x0, float y0, float x1, float y1, float corner, bool filled)
+    {
+        const juce::Rectangle<float> r (at (tipX + x0, tipY + y0), at (tipX + x1, tipY + y1));
+        g.setColour (filled ? juce::Colour (0xff1c1d1f) : juce::Colour (0xff0c0c0d));
+        g.fillRoundedRectangle (r, corner);
+        g.setColour (colour);
+        g.drawRoundedRectangle (r, corner, 1.1f);
+        return r;
+    };
+    g.setColour (colour);
+    if (mic.type == lev::MicSetup::ribbon)          // a slab side-on, vented
+    {
+        part (9.0f, -3.0f, 17.0f, 3.0f, 1.0f, true);
+        const auto body = part (0.0f, -16.0f, 9.0f, 16.0f, 2.5f, true);
+        for (float y = -10.0f; y <= 10.0f; y += 5.0f)
+            g.drawLine (body.getX() + 2.5f, cy + tipY + y, body.getRight() - 2.5f, cy + tipY + y, 0.9f);
+    }
+    else if (mic.type == lev::MicSetup::condenser)  // large diaphragm, side address: the head faces the cone
+    {
+        part (1.5f, 10.0f, 9.5f, 28.0f, 2.0f, true);
+        const auto head = part (0.0f, -11.0f, 11.0f, 11.0f, 4.0f, false);
+        for (float y = -7.0f; y <= 7.0f; y += 3.5f)
+            g.drawLine (head.getX() + 2.0f, cy + tipY + y, head.getRight() - 2.0f, cy + tipY + y, 0.6f);
+    }
+    else                                            // a slim dynamic, end address
+    {
+        part (9.0f, -3.5f, 31.0f, 3.5f, 1.5f, true);
+        const auto head = part (0.0f, -5.0f, 10.0f, 5.0f, 2.5f, false);
+        g.drawLine (head.getCentreX(), head.getY() + 2.0f, head.getCentreX(), head.getBottom() - 2.0f, 0.6f);
+        g.drawLine ({ at (tipX + 31.0f, tipY), at (tipX + 37.0f, tipY + 5.0f) }, 1.0f);   // cable
+    }
+
+    static const char* const types[] = { "DYNAMIC", "RIBBON", "CONDENSER" };
+    const char* zone = mic.position < 0.12f ? "CENTRE OF THE CAP" : mic.position < 0.4f ? "EDGE OF THE CAP"
+                     : mic.position < 0.75f ? "ON THE CONE" : "EDGE OF THE CONE";
+    g.setColour (panelText.withAlpha (0.75f));
+    g.drawText (juce::String (types[juce::jlimit (0, 2, mic.type)]) + "  " + juce::String (lev::MicSetup::inches (mic.distance), 1) + " IN BACK",
+                caption.withHeight (11.0f), justify);
+    g.drawText (zone, caption.withTop (caption.getY() + 11.0f).withHeight (11.0f), justify);
+}
+
+// The cabinet page's window: both microphones, and between them the response of each cabinet and of the blend.
+void AmpPanel::drawCabWindow (juce::Graphics& g) const
+{
+    g.setColour (juce::Colour (0xff050506));
+    g.fillRect (cabWindow);
+    auto area = cabWindow.toFloat();
+    drawMicScene (g, area.removeFromLeft (186.0f), 0);
+    drawMicScene (g, area.removeFromRight (186.0f), 1);
+
+    const auto plot = area.reduced (4.0f, 8.0f).withTrimmedLeft (22.0f).withTrimmedBottom (11.0f);
+    const float topDb = 12.0f, bottomDb = -36.0f;
+    const auto xOf = [plot] (float hz) { return plot.getX() + plot.getWidth() * std::log10 (hz / 20.0f) / 3.0f; };
+    const auto yOf = [plot, topDb, bottomDb] (float db) { return plot.getY() + plot.getHeight() * (topDb - db) / (topDb - bottomDb); };
+
+    g.setColour (juce::Colour (0xff0b0b0c));
+    g.fillRect (plot);
+    g.setFont (labelFont (7.5f));
+    for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+    {
+        const bool decade = juce::exactlyEqual (hz, 100.0f) || juce::exactlyEqual (hz, 1000.0f) || juce::exactlyEqual (hz, 10000.0f);
+        g.setColour (juce::Colour (decade ? 0xff2e2f32 : 0xff1b1c1e));
+        g.fillRect (xOf (hz), plot.getY(), 1.0f, plot.getHeight());
+        if (decade)
+        {
+            g.setColour (panelText.withAlpha (0.6f));
+            g.drawText (hz < 1000.0f ? "100 Hz" : hz < 10000.0f ? "1 kHz" : "10 kHz",
+                        juce::Rectangle<float> (xOf (hz) - 25.0f, plot.getBottom() + 2.0f, 50.0f, 9.0f), juce::Justification::centred);
+        }
+    }
+    for (float db : { 0.0f, -12.0f, -24.0f })
+    {
+        g.setColour (juce::Colour (juce::exactlyEqual (db, 0.0f) ? 0xff2e2f32 : 0xff1b1c1e));
+        g.fillRect (plot.getX(), yOf (db), plot.getWidth(), 1.0f);
+        g.setColour (panelText.withAlpha (0.6f));
+        g.drawText (juce::String (juce::roundToInt (db)), juce::Rectangle<float> (plot.getX() - 24.0f, yOf (db) - 5.0f, 21.0f, 10.0f), juce::Justification::centredRight);
+    }
+    g.setColour (panelText.withAlpha (0.6f));
+    g.drawText ("dB", juce::Rectangle<float> (plot.getX() - 24.0f, plot.getY() - 1.0f, 21.0f, 10.0f), juce::Justification::centredRight);
+
+    const bool bypassed = proc.apvts.getRawParameterValue ("irBypass")->load() > 0.5f;
+    const float mix = proc.apvts.getRawParameterValue ("cabMix")->load();
+    const auto curve = [&] (int which)
+    {
+        juce::Path path;
+        for (int p = 0; p < CabGraph::points; ++p)
+        {
+            const juce::Point<float> point (xOf (CabGraph::hz (p)), yOf (juce::jlimit (bottomDb - 6.0f, topDb + 6.0f, cabGraph.db[(size_t) which][(size_t) p])));
+            p == 0 ? path.startNewSubPath (point) : path.lineTo (point);
+        }
+        return path;
+    };
+
+    g.saveState();
+    g.reduceClipRegion (plot.toNearestInt());
+    const float dim = bypassed ? 0.25f : 1.0f;
+    g.setColour (silver.withAlpha (dim * (0.3f + 0.5f * (1.0f - mix))));   // each cabinet fades with its share of the blend
+    g.strokePath (curve (0), juce::PathStrokeType (1.2f));
+    g.setColour (blood.withAlpha (dim * (0.3f + 0.6f * mix)));
+    g.strokePath (curve (1), juce::PathStrokeType (1.2f));
+    if (! bypassed)
+    {
+        auto out = curve (2);
+        auto fill = out;
+        fill.lineTo (plot.getRight(), plot.getBottom() + 8.0f);
+        fill.lineTo (plot.getX(), plot.getBottom() + 8.0f);
+        fill.closeSubPath();
+        g.setGradientFill ({ juce::Colours::white.withAlpha (0.10f), 0.0f, plot.getY(), juce::Colours::white.withAlpha (0.0f), 0.0f, plot.getBottom(), false });
+        g.fillPath (fill);
+        g.setColour (juce::Colours::white);
+        g.strokePath (out, juce::PathStrokeType (1.9f, juce::PathStrokeType::curved));
+    }
+    g.restoreState();
+    g.setColour (juce::Colour (0xff3a3b3d));
+    g.drawRect (plot, 1.0f);
+
+    // Key, top right
+    g.setFont (labelFont (7.5f));
+    const char* const keys[] = { "A", "B", "OUT" };
+    const juce::Colour keyColours[] = { silver, blood, juce::Colours::white };
+    float kx = plot.getRight() - 96.0f;
+    for (int k = 0; k < 3; ++k)
+    {
+        g.setColour (keyColours[k]);
+        g.fillRect (kx, plot.getY() + 8.0f, 10.0f, k == 2 ? 2.0f : 1.2f);
+        g.drawText (keys[k], juce::Rectangle<float> (kx + 13.0f, plot.getY() + 3.0f, 22.0f, 10.0f), juce::Justification::centredLeft);
+        kx += k == 0 ? 26.0f : 26.0f;
+    }
+    if (bypassed)
+    {
+        g.setFont (labelFont (11.0f));
+        g.setColour (panelText);
+        g.drawText ("CABINETS BYPASSED", plot, juce::Justification::centred);
+    }
+
+    g.setColour (juce::Colour (0xff55575b));
+    g.drawRect (cabWindow, 1);
 }
 
 //==============================================================================
@@ -949,11 +1293,23 @@ void AmpPanel::renderViewArt()
     {
         brushedMetal (g, rearPlate.toFloat(), 0xa2);
         g.setColour (ink);
-        g.strokePath (pentagram ({ 172.0f, 324.0f }, 22.0f), juce::PathStrokeType (1.2f));
-        g.strokePath (leviathanCross ({ 262.0f, 352.0f }, 11.0f), juce::PathStrokeType (1.1f));
+        g.strokePath (pentagram ({ 204.0f, 323.0f }, 24.0f), juce::PathStrokeType (1.2f));
+        g.strokePath (leviathanCross ({ 306.0f, 352.0f }, 11.0f), juce::PathStrokeType (1.1f));
         g.setFont (labelFont (9.0f));
-        g.drawText ("666 WATTS", 200, 312, 80, 11, juce::Justification::centredLeft);
-        g.drawText ("ABANDON HOPE", 200, 325, 90, 11, juce::Justification::centredLeft);
+        g.drawText ("666 WATTS", 238, 311, 80, 11, juce::Justification::centredLeft);
+        g.drawText ("ABANDON HOPE", 238, 324, 90, 11, juce::Justification::centredLeft);
+        engravedGroup (g, { 500.0f, 276.0f, 375.0f, 94.0f }, "POWER SECTION");
+    }
+    else if (view == cab)
+    {
+        brushedMetal (g, cabPlate.toFloat(), 0xa3);
+        g.setColour (ink);
+        engravedGroup (g, { (float) cabGroupX[0], 246.0f, (float) cabGroupW, 130.0f }, "CABINET A");
+        engravedGroup (g, { 389.0f, 246.0f, 222.0f, 130.0f }, "MIX AND FILTERS");
+        engravedGroup (g, { (float) cabGroupX[1], 246.0f, (float) cabGroupW, 130.0f }, "CABINET B");
+        g.setFont (labelFont (8.0f));
+        g.drawText ("A", 397, 297, 12, 10, juce::Justification::centred);   // the two ends of the MIX travel
+        g.drawText ("B", 431, 297, 12, 10, juce::Justification::centred);
     }
     else
     {
@@ -1059,6 +1415,11 @@ void AmpPanel::paint (juce::Graphics& g)
         g.setColour (juce::Colours::white.withAlpha (live ? 0.55f : 0.2f));
         g.fillEllipse (lamp.getX() + 5.0f, lamp.getY() + 4.0f, 6.0f, 4.0f);
     }
+    else if (view == cab)
+    {
+        drawCabWindow (g);
+        drawCached (g, viewArt, faceArea.withTop (cabPlate.getY() - 6), artScale);
+    }
     else
     {
         // Vent: tubes glowing behind a diamond mesh
@@ -1111,7 +1472,7 @@ void AmpPanel::paint (juce::Graphics& g)
             continue;
         const auto b = l.comp->getBounds();
         const juce::Rectangle<int> where (b.getCentreX() - 50, l.below ? b.getBottom() + 1 : b.getY() - 13, 100, 12);
-        if (l.view == front || l.view == back)
+        if (isPlateView (l.view))
         {
             g.setColour (juce::Colours::white.withAlpha (0.45f));
             g.drawText (l.text, where.toFloat().translated (0.0f, 0.6f), juce::Justification::centred);

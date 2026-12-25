@@ -53,6 +53,8 @@ public:
     void setUserIR (int slot, const juce::File&);
     juce::File getUserIR (int slot) const { return userIR[(size_t) slot]; }
     static int userCabIndex() { return (int) lev::cabVoicings().size(); }
+    lev::MicSetup micSetup (int slot) const;
+    bool cabUsesFile (int slot) const { return cabFromFile[(size_t) slot].load(); }   // a loaded IR has its mic baked in
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> outputLevel { 0.0f };     // drives the glow in the UI
@@ -72,6 +74,7 @@ private:
     void loadCab (int slot);
     void resetToneParameters();
     void processChunk (float* const* io, int numCh, int n);
+    void applyCabFilters (float* const* io, int n);
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::AudioParameterBool* bypassParam = nullptr;
@@ -103,11 +106,16 @@ private:
     std::array<lev::Biquad, 2> punchLow, punchHigh;
     lev::Widener widener;
     juce::AudioBuffer<float> work, cabB;
-    juce::SmoothedValue<float> inGain, outGain, cabLevel, cabMix;
+    juce::SmoothedValue<float> inGain, outGain, cabLevel, cabMix, cabPolarity;
+    std::array<lev::CutFilter, 2> cabLoCut, cabHiCut;     // per channel
+    bool loCutWasOn = false, hiCutWasOn = false;
+    float loCutNow = 0.0f, hiCutNow = 1.0f, cutGlide = 0.05f;   // settings gliding towards their knobs
+    float rateTrim = 1.0f;                                // keeps the cabinet level the same at every sample rate
 
     std::array<juce::File, 2> userIR;
     std::array<int, 2> loadedCab { -1, -1 };
-    std::array<std::atomic<bool>, 2> cabDirty;
+    std::array<lev::MicSetup, 2> loadedMic;
+    std::array<std::atomic<bool>, 2> cabDirty, cabFromFile;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LeviathanProcessor)
 };
