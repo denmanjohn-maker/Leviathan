@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+//
 // Leviathan pedalboard: noise suppressor, overdrive, phaser, reverb. Header-only, allocation-free at process time.
 #pragma once
 
@@ -29,6 +32,22 @@ public:
     }
 
     static float decayMs (float v) { return 5.0f * std::pow (100.0f, v); }
+
+    float level() const { return g; }   // where the gate stands: 1 open, 0 shut
+
+    // Puts the gate where silence leaves it: shut, or open when the suppressor is switched off. prepare() by
+    // itself leaves it open, and it would then close over the first moments of every session: in the Lead
+    // channel that moves the bias the last valve hands the power amp, which is heard as a soft thump.
+    void rest (const Params& p)
+    {
+        const bool off = p.threshold <= 0.001f;
+        hp.reset();
+        env = 0.0f;
+        holdCount = 0;
+        open = off;
+        g = off ? 1.0f : 0.0f;
+        std::fill (gain.begin(), gain.end(), g);
+    }
 
     // x: dry input (modified in place by the first stage). Returns the lowest gain applied in the block.
     float process (float* x, int n, const Params& p)
@@ -91,6 +110,9 @@ private:
 struct AdaaTanh
 {
     void reset() { x1 = 0.0; f1 = 0.0; }
+
+    // Puts the stage where a steady input leaves it and returns what then comes out.
+    float settle (float in) { x1 = (double) in; f1 = logCosh (x1); return (float) std::tanh (x1); }
 
     static double logCosh (double x) { const double a = std::abs (x); return a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453; }
 
@@ -205,6 +227,30 @@ public:
         }
     }
 
+    // Brings the pedal to where it sits with nothing played, and returns what it puts out then: nothing, except
+    // for a trace from the Chainsaw, whose second stage is biased. Call update() before.
+    //
+    // It is worked out, not run in. The amp is brought to rest on the audio thread, whenever one of its switches is
+    // thrown, and running the Chainsaw until it stood still took up to a quarter of a second of oversampled samples:
+    // 4 ms of work in one call at 48 kHz and 4x, 25 ms at 192 kHz and 8x.
+    float settle()
+    {
+        for (auto* f : { &clipHp, &dryHp, &toneLp, &slewLp })
+            f->reset();
+        for (auto* b : { &tightHp, &eqLow, &eqMid1, &eqMid2, &eqHigh })
+            b->reset();
+        saw1.reset(); saw2.reset();
+        if (prm.voice != chainsaw)
+            return 0.0f;   // nothing goes in, nothing is held, nothing comes out
+
+        // Nothing reaches the first stage. The second sits on its bias, and the equaliser behind it holds what that
+        // leaves: in the order process() runs them.
+        float v = saw2.settle (0.25f) - 0.245f;
+        v = eqHigh.settle (eqMid2.settle (eqMid1.settle (eqLow.settle (v))));
+        toneLp.z = (double) v;
+        return v * out;
+    }
+
 private:
     Params prm;
     float fs = 48000.0f, drive = 30.0f, out = 1.0f;
@@ -226,14 +272,38 @@ public:
 
     static float rateFromUnit (float v) { return 0.05f * std::pow (160.0f, v); }
 
+    // Seconds until the feedback has died away by 60 dB, for telling a host how long the plug-in rings on. Taken
+    // where it lasts longest: at the bottom of the sweep, and at the bottom of the band, where the stages hold a
+    // note back the most. Eight stages at full feedback and depth come to over a second.
+    static double tailSeconds (const Params& p)
+    {
+        const double loop = 0.9 * juce::jlimit (0.0, 1.0, (double) p.feedback);
+        const double lowestHz = 700.0 * std::pow (4.7, -(double) juce::jlimit (0.0f, 1.0f, p.depth));
+        const double once = (double) juce::jlimit (2, 8, p.stages) / ((double) kPi * lowestHz);   // one trip through the stages
+        return loop < 0.001 ? once : once * (1.0 + std::log (0.001) / std::log (loop));
+    }
+
     void prepare (float sampleRate, float lfoOffset = 0.0f)
     {
         fs = sampleRate;
         phase = lfoOffset;
         z.fill (0.0f);
         last = 0.0f;
+        used = (int) z.size();
         counter = 0;
         interval = juce::jmax (1, (int) (fs / 3000.0f));   // coefficient refresh, about 3 kHz
+    }
+
+    float sweep() const { return phase; }   // where the sweep stands, to carry it over a prepare()
+    void follow (const Phaser& other) { phase = other.phase; }   // takes up the other's place in the sweep
+
+    // Empties the stages without moving the sweep: for when the pedal is switched off. Left as they stood they
+    // rang out, through the feedback, whenever it was next switched on.
+    void rest()
+    {
+        z.fill (0.0f);
+        last = 0.0f;
+        used = (int) z.size();
     }
 
     float process (float x, const Params& p)
@@ -241,17 +311,15 @@ public:
         if (--counter <= 0)
         {
             counter = interval;
-            phase += 2.0f * kPi * p.rateHz * (float) interval / fs;
-            if (phase > 2.0f * kPi) phase -= 2.0f * kPi;
-
-            // Sweep exponentially around 700 Hz; full depth covers roughly 150 Hz .. 3.3 kHz
-            const float hz = 700.0f * std::pow (4.7f, p.depth * std::sin (phase));
-            const float t = std::tan (kPi * juce::jmin (hz, 0.4f * fs) / fs);
-            coeff = (1.0f - t) / (1.0f + t);
+            phase = nextPhase (p);
+            coeff = coefficientAt (phase, p);
         }
 
         float v = x + std::tanh (last) * p.feedback * 0.9f;
         const int n = juce::jlimit (2, (int) z.size(), p.stages);
+        if (n > used)   // stages coming back into use start empty, not with what they held when they were left
+            std::fill (z.begin() + used, z.begin() + n, 0.0f);
+        used = n;
         for (int i = 0; i < n; ++i)
         {
             const float y = -coeff * v + z[(size_t) i];
@@ -262,10 +330,46 @@ public:
         return x + 0.5f * p.mix * (v - x);   // mix 1 = equal dry and wet, the deepest notches
     }
 
+    // Brings the stages to where a steady input leaves them and returns what then comes out, without moving
+    // the sweep. Nothing in leaves them empty and gives nothing out.
+    float settle (float x, const Params& p)
+    {
+        float v = x;                              // round the feedback loop: v = x + 0.9 feedback tanh (v)
+        for (int i = 0; i < 2000; ++i)
+        {
+            const float next = x + std::tanh (v) * p.feedback * 0.9f;
+            if (juce::exactlyEqual (next, v))
+                break;
+            v = next;
+        }
+        // An all-pass stage passes a steady level unchanged and holds it times (1 + coefficient): the
+        // coefficient of the sample that comes next.
+        z.fill (v * (1.0f + (counter <= 1 ? coefficientAt (nextPhase (p), p) : coeff)));
+        last = v;
+        used = (int) z.size();
+        return x + 0.5f * p.mix * (v - x);
+    }
+
 private:
+    float nextPhase (const Params& p) const
+    {
+        float next = phase + 2.0f * kPi * p.rateHz * (float) interval / fs;
+        if (next > 2.0f * kPi) next -= 2.0f * kPi;
+        return next;
+    }
+
+    // Sweep exponentially around 700 Hz; full depth covers roughly 150 Hz .. 3.3 kHz
+    float coefficientAt (float sweep, const Params& p) const
+    {
+        const float hz = 700.0f * std::pow (4.7f, p.depth * std::sin (sweep));
+        const float t = std::tan (kPi * juce::jmin (hz, 0.4f * fs) / fs);
+        return (1.0f - t) / (1.0f + t);
+    }
+
     std::array<float, 8> z {};
     float fs = 48000.0f, phase = 0.0f, coeff = 0.0f, last = 0.0f;
     int counter = 0, interval = 16;
+    int used = 8;   // how many stages hold what the signal left in them: those past it were emptied or are at rest
 };
 
 //==============================================================================
@@ -322,6 +426,7 @@ public:
         for (auto& c : diff) for (auto& d : c) std::fill (d.begin(), d.end(), 0.0f);
         for (auto& p : pre) std::fill (p.begin(), p.end(), 0.0f);
         for (auto& d : damp) d.reset();
+        for (auto& f : lowCut) f.reset();   // or what the low cut held rings into the emptied lines
     }
 
     void process (float* left, float* right, int n, const Params& p)

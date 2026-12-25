@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Leviathan Audio
+
 #pragma once
 
 // Shared vector artwork: used by the editor and by the app icon generator (Tests/SmokeTest.cpp).
