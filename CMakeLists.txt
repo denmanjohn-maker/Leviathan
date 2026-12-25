@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Leviathan Audio
 cmake_minimum_required(VERSION 3.22)
-project(Leviathan VERSION 0.2.0 LANGUAGES C CXX)
+project(Leviathan VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

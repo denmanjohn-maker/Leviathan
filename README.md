@@ -22,9 +22,9 @@ no bitmap assets. The title typeface is UnifrakturMaguntia, bundled under the SI
 Download the installer (`.pkg`) from the [latest release](https://github.com/denmanjohn-maker/Leviathan/releases/latest)
 and open it. It offers the Audio Unit, the VST3 plug-in and the standalone app, and needs macOS 10.15 or later.
 
-The released installer is not signed, so macOS blocks it the first time: right-click the `.pkg` and choose Open,
-or allow it under System Settings > Privacy & Security. `Leviathan-uninstall.command` on the same page removes
-everything again. To build it yourself, see [Build](#build).
+The released installer is signed with a Developer ID and notarized by Apple, so it opens like any other
+installer. `Leviathan-uninstall.command` on the same page removes everything again. To build it yourself, see
+[Build](#build).
 
 ## Signal chain
 
@@ -82,13 +82,16 @@ frequency response of cabinet A, of cabinet B and of what comes out.
   back is leaner and takes in some room. **Res** cuts or boosts the thump of the cabinet around 110 Hz.
 - **Load IR** puts your own impulse response (WAV, AIFF or FLAC) in that slot. Its microphone is part of the
   recording, so Microphone, Position and Distance rest; Res and the controls between the cabinets still apply.
-  Choose another Model to go back to a built-in cabinet.
+  Choose another Model to go back to a built-in cabinet. Of a file longer than ten seconds, the first ten are
+  used; a file that cannot be read, or is silent, leaves the first built-in cabinet playing.
+- **Changing a cabinet while playing.** Another model, a moved microphone or a loaded file fades in over 50 ms.
+  In an offline bounce the change lands in the block in which it is automated.
 - **Mix** blends A and B. **Phase B** flips the polarity of cabinet B: try it when a blend sounds thin.
 - **Low Cut** (20 to 400 Hz) and **High Cut** (2 to 20 kHz) follow the blend at 24 dB an octave, and are out of
   the path at their Off ends. **Level** is the output of the section.
 - **IR Bypass** switches the whole section off, so a cabinet simulator of your own or a real cab can follow.
 
-The microphone at its default setting (Dynamic, 30 %, 1.2 in) gives exactly the cabinets of version 0.1.0.
+The microphone at its default setting (Dynamic, 30 %, 1.2 in) gives the cabinets of version 0.1.0.
 
 ## Pedals
 
@@ -108,7 +111,8 @@ The microphone at its default setting (Dynamic, 30 %, 1.2 in) gives exactly the 
 ![Tuner](docs/tuner.png)
 
 - **Tuner.** Chromatic, A4 = 440 Hz, from the low B of a five-string bass upwards. It mutes the output while it
-  is open unless you switch that off in its corner, works on standby, and reads the guitar before Transpose.
+  is open unless you switch that off in its corner, works on standby, hears a guitar on either input, and reads
+  it before Transpose. CLOSE or **Esc** puts it away.
 - **Transpose** shifts the guitar by up to an octave either way in semitones, to try a lower tuning without
   retuning. It adds between 3 and 30 ms of delay while it is shifting, and none at 0.
 - **Tempo, Tap.** The delay's note values follow the host's tempo. Where there is none, which is always the case
@@ -118,7 +122,8 @@ The microphone at its default setting (Dynamic, 30 %, 1.2 in) gives exactly the 
 - **Meters.** IN shows the guitar after INPUT, OUT what leaves the plug-in. The last two lamps mean clipping.
 - **CAL** sets INPUT for your guitar and interface: click it, then strum as hard as you play for three seconds.
   Your peaks then reach -12 dB, where the IN meter turns amber, the level the amp and the presets are voiced
-  for. It leaves INPUT alone when nothing is played and says so when the guitar arrives already clipped.
+  for. It leaves INPUT alone when nothing is played, and says so when the guitar arrives already clipped or
+  is too quiet for INPUT to make up (then the gain has to come from the interface).
 
 ## Presets
 
@@ -218,15 +223,16 @@ page and three optional components, installed for all users.
 
 `Installer/uninstall.command` removes all three.
 
-**Unsigned installers** are blocked by Gatekeeper when downloaded: right-click the `.pkg`, choose Open, or allow
-it under System Settings > Privacy & Security. One you built yourself opens normally.
+**Unsigned installers**, such as one from a build of your own that somebody else downloads, are blocked by
+Gatekeeper: right-click the `.pkg`, choose Open, or allow it under System Settings > Privacy & Security. One
+you built yourself opens normally on the Mac that built it.
 
 **Signing and notarization** switch on when the script finds `DEVELOPER_ID_APPLICATION`,
 `DEVELOPER_ID_INSTALLER` and, to notarize, `NOTARY_KEY_FILE` / `NOTARY_KEY_ID` / `NOTARY_ISSUER_ID` in the
 environment (see the header of `Installer/build-pkg.sh`).
 
 **Releases:** the version lives in `project(Leviathan VERSION ...)` in `CMakeLists.txt`. Pushing a matching
-tag (`v0.2.0`) runs `.github/workflows/release.yml`, which builds the installer and publishes it as a GitHub
+tag (`v1.0.0`) runs `.github/workflows/release.yml`, which builds the installer and publishes it as a GitHub
 Release, signed and notarized if the repository secrets listed at the top of that file exist.
 
 ## Test
@@ -241,10 +247,13 @@ runs two tests.
 non-finite or out-of-range output and for state save and restore, and measures what the controls claim: the
 channels' levels, each pedal (suppressor hiss rejection and chatter, compressor ratio, each overdrive voice's
 response and aliasing, phaser notch count, equaliser bands, chorus, delay times and sync, reverb decay times),
-the microphone model and cut filters, the tuner and the transposer, tap tempo and click timing, input
-calibration, user presets, and the loudness and peak level of every factory preset. It also checks that the default microphone reproduces the cabinets of
-0.1.0 sample for sample, that a 0.1.0 session loads with the newer controls at their defaults, and that the
-parameters and the factory presets keep the order hosts and sessions saw in 0.1.0.
+the microphone model and cut filters, cabinet loading (in place for the first block, automated offline, faded in
+without a step), the tail length reported to the host, the tuner and the transposer, tap tempo and click timing,
+input calibration, user presets, and the loudness and peak level of every factory preset. It checks that audio
+starts in silence with every preset (no thump from the amp finding its feet), that the amp stays steady with
+nothing played at oversampled rates up to 1.5 MHz, that the default microphone reproduces the cabinet formula
+of 0.1.0, that a 0.1.0 session loads with the newer controls at their defaults, and that the parameters and the
+factory presets keep the order hosts and sessions saw in 0.1.0.
 
 **`notices`** compares `LICENSES/` with the copies in the JUCE checkout the build uses, and fails when JUCE moves
 to a version `THIRD-PARTY-NOTICES.md` does not name.
