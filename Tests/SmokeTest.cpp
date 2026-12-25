@@ -2000,7 +2000,7 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
             p->prepareToPlay (48000.0, 512);
             juce::AudioBuffer<float> buf (2, 512);
             juce::MidiBuffer midi;
-            for (int b = 0; b < 240; ++b)   // long enough for the output meter to fall back under the mute
+            for (int b = 0; b < 300; ++b)   // three seconds: long enough for the output meter to fall back under the mute
             {
                 for (int i = 0; i < 512; ++i)
                 {
@@ -2009,9 +2009,9 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
                     buf.setSample (1, i, x);
                 }
                 p->processBlock (buf, midi);
+                if (b % 3 == 2)
+                    editor->refreshNow();   // the editor's timer, 30 times a second: polls the tuner, releases the meters
             }
-            for (int tick = 0; tick < 3; ++tick)
-                editor->refreshNow();   // the editor's timer polls the tuner
             save (editor->createComponentSnapshot (editor->getLocalBounds(), true, 2.0f), "tuner.png");
             proc.tunerOn = false;
             editor->refreshNow();

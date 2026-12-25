@@ -101,8 +101,7 @@ does not apply to it.
 
 ## Trademarks
 
-VST is a registered trademark of Steinberg Media Technologies GmbH. Logic Pro,
-GarageBand, MainStage, Mac and macOS are trademarks of Apple Inc. Other
-product and company names are trademarks of their owners. Naming them says
-which hosts and formats Leviathan works with, and does not imply any
-affiliation or endorsement.
+VST is a registered trademark of Steinberg Media Technologies GmbH. Mac, macOS
+and Audio Units are trademarks of Apple Inc. Other product and company names
+are trademarks of their owners. Naming them says which formats and systems
+Leviathan works with, and does not imply any affiliation or endorsement.

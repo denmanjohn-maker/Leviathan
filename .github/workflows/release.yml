@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.1.0 (matching the version in CMakeLists.txt) to build the installer and publish
+# Push a tag like v0.2.0 (matching the version in CMakeLists.txt) to build the installer and publish
 # it as a GitHub Release. The installer is signed and notarized when the signing secrets exist,
 # and unsigned otherwise:
 #   MACOS_CERTIFICATES_P12       base64 of a .p12 holding the Developer ID Application and Installer certificates
