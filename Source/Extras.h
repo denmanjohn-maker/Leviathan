@@ -559,4 +559,94 @@ private:
     std::array<float, PitchDetector::window> history {};
     PitchDetector detector;
 };
+
+//==============================================================================
+// Tap tempo: the beat is the average spacing of up to the last four taps. A pause of two seconds starts over.
+struct TapTempo
+{
+    static constexpr float minBpm = 40.0f, maxBpm = 300.0f;
+
+    // Call on each tap with a millisecond clock. Returns the tempo, or 0 while there is only one tap to go on.
+    float tap (double nowMs)
+    {
+        if (count > 0 && (nowMs - times[(size_t) count - 1] > 2000.0 || nowMs <= times[(size_t) count - 1]))
+            count = 0;
+        if (count == (int) times.size())
+        {
+            std::copy (times.begin() + 1, times.end(), times.begin());
+            --count;
+        }
+        times[(size_t) count++] = nowMs;
+        if (count < 2)
+            return 0.0f;
+        const double beatMs = (times[(size_t) count - 1] - times[0]) / (double) (count - 1);
+        return juce::jlimit (minBpm, maxBpm, (float) (60000.0 / beatMs));
+    }
+
+    void reset() { count = 0; }
+
+private:
+    std::array<double, 4> times {};
+    int count = 0;
+};
+
+//==============================================================================
+// Metronome: one plain tick a beat, no accents. Each tick starts on the first sample at or after its beat and
+// the fraction is carried, so the click never drifts against the tempo.
+class Metronome
+{
+public:
+    static constexpr float level = 0.3f;
+
+    void prepare (double sampleRate)
+    {
+        fs = sampleRate;
+        length = (int) (0.04 * fs);
+        restart (0.0);
+    }
+
+    // The next tick falls this many beats from now (0: straight away).
+    void restart (double beatsAway)
+    {
+        pendingBeats = beatsAway;
+        age = length;
+    }
+
+    // Adds the click to every channel. Returns how many ticks started in this block.
+    int process (float* const* io, int channels, int n, float bpm)
+    {
+        const double beat = fs * 60.0 / (double) juce::jlimit (TapTempo::minBpm, TapTempo::maxBpm, bpm);
+        if (pendingBeats >= 0.0)
+        {
+            untilNext = pendingBeats * beat;
+            pendingBeats = -1.0;
+        }
+
+        int started = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            if (untilNext < 1.0e-6)   // the margin keeps rounding from pushing a beat that lands on a sample to the next one
+            {
+                untilNext += beat;
+                age = 0;
+                ++started;
+            }
+            untilNext -= 1.0;
+
+            if (age < length)
+            {
+                const double t = (double) age / fs;
+                const float tick = level * (float) (std::exp (-t / 0.006) * std::sin (2.0 * juce::MathConstants<double>::pi * 1600.0 * t));
+                for (int c = 0; c < channels; ++c)
+                    io[c][i] += tick;
+                ++age;
+            }
+        }
+        return started;
+    }
+
+private:
+    double fs = 48000.0, untilNext = 0.0, pendingBeats = 0.0;
+    int length = 1920, age = 1920;
+};
 } // namespace lev

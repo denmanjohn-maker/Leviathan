@@ -68,6 +68,17 @@ public:
     std::atomic<bool> tunerOn { false }, tunerMute { true };
     lev::Tuner tuner;
 
+    // Tempo for the delay's note values and the metronome: the host's whenever it gives one, otherwise the
+    // plug-in's own, which is saved with the session.
+    float getTempo() const          { const float host = hostTempo.load(); return host > 0.0f ? host : ownTempo.load(); }
+    bool tempoFromHost() const      { return hostTempo.load() > 0.0f; }
+    void setTempo (float bpm);                   // the plug-in's own tempo, 40 to 300 BPM
+    void tapTempo()                 { tapTempo (juce::Time::getMillisecondCounterHiRes()); }
+    void tapTempo (double nowMs);                // message thread: call on each tap
+    bool clickAvailable() const     { return wrapperType == wrapperType_Standalone; }   // a DAW has its own
+    std::atomic<bool> clickOn { false };         // metronome: never saved, so it is off whenever the plug-in loads
+    std::atomic<juce::uint32> beats { 0 };       // counts the metronome's ticks, for a lamp
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void timerCallback() override;
@@ -75,13 +86,18 @@ private:
     void resetToneParameters();
     void processChunk (float* const* io, int numCh, int n);
     void applyCabFilters (float* const* io, int n);
+    void addClick (juce::AudioBuffer<float>&, int numOut);
     float raw (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 
     juce::AudioParameterBool* bypassParam = nullptr;
     int currentProgram = 0;
     juce::String currentUserPreset;
     std::atomic<int> presetStamp { 0 };
-    std::atomic<float> hostBpm { 120.0f };
+    std::atomic<float> hostTempo { 0.0f }, ownTempo { 120.0f };   // hostTempo 0: the host gives none
+    std::atomic<bool> clickRestart { false };
+    bool clickWasOn = false;
+    lev::TapTempo taps;
+    lev::Metronome click;
 
     double sampleRate = 48000.0;
     int maxBlock = 512;

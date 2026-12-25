@@ -933,6 +933,251 @@ void oldSessionTests (juce::AudioProcessor& p)
     check (std::abs (dynamic_cast<LeviathanProcessor&> (p).apvts.getRawParameterValue ("gain")->load() - 7.0f) < 0.01f, "old session does not restore its own parameters");
 }
 
+// A host that reports a tempo, as a DAW does.
+struct FixedTempoHost final : juce::AudioPlayHead
+{
+    explicit FixedTempoHost (double tempo) : bpm (tempo) {}
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm (bpm);
+        info.setIsPlaying (true);
+        return info;
+    }
+    double bpm;
+};
+
+// Plays one short note through the plug-in and returns the time from it to its loudest repeat, in milliseconds.
+float echoMs (juce::AudioProcessor& p)
+{
+    const double fs = 48000.0;
+    const int block = 512, total = (int) (1.4 * fs);
+    p.prepareToPlay (fs, block);
+    juce::Thread::sleep (150);   // the cabinets load on another thread
+    juce::AudioBuffer<float> buf (2, block);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    for (int pos = 0; pos < total; pos += block)
+    {
+        for (int i = 0; i < block; ++i)
+        {
+            const int n = pos + i;
+            const float x = n < 1440 ? 0.5f * std::sin (2.0f * juce::MathConstants<float>::pi * 440.0f * (float) n / (float) fs) : 0.0f;
+            buf.setSample (0, i, x);
+            buf.setSample (1, i, x);
+        }
+        p.processBlock (buf, midi);
+        out.insert (out.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+    }
+
+    const int frame = 96;   // 2 ms
+    std::vector<float> env;
+    for (size_t i = 0; i + frame <= out.size(); i += frame)
+    {
+        float e = 0.0f;
+        for (int k = 0; k < frame; ++k)
+            e += out[i + (size_t) k] * out[i + (size_t) k];
+        env.push_back (e);
+    }
+    const auto first = (size_t) (std::max_element (env.begin(), env.begin() + 60) - env.begin());     // the note itself
+    const auto echo = (size_t) (std::max_element (env.begin() + (long) first + 60, env.end()) - env.begin());
+    return 2.0f * (float) (echo - first);
+}
+
+// Where the metronome's ticks start in a stretch of audio (a tick opens on a zero, so one sample before it sounds).
+std::vector<int> tickStarts (const std::vector<float>& x)
+{
+    std::vector<int> starts;
+    int quiet = 100000;
+    for (int i = 0; i < (int) x.size(); ++i)
+    {
+        if (std::abs (x[(size_t) i]) > 1.0e-6f)
+        {
+            if (quiet > 2400)
+                starts.push_back (i - 1);
+            quiet = 0;
+        }
+        else
+            ++quiet;
+    }
+    return starts;
+}
+
+void tempoTests (juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+
+    // Tap tempo: the average of up to the last four taps; two seconds of nothing starts over.
+    {
+        lev::TapTempo taps;
+        check (juce::exactlyEqual (taps.tap (0.0), 0.0f), "one tap already gives a tempo");
+        check (std::abs (taps.tap (500.0) - 120.0f) < 0.01f, "two taps half a second apart are not 120 BPM");
+        taps.tap (1020.0);
+        check (std::abs (taps.tap (1500.0) - 120.0f) < 0.01f, "uneven taps are not averaged");
+        check (juce::exactlyEqual (taps.tap (5000.0), 0.0f), "a long pause does not start a new count");
+        check (std::abs (taps.tap (5400.0) - 150.0f) < 0.01f, "taps after a pause: wrong tempo");
+
+        lev::TapTempo recent;
+        for (double t : { 0.0, 1000.0, 2000.0, 2500.0, 3000.0 })
+            recent.tap (t);
+        check (std::abs (recent.tap (3500.0) - 120.0f) < 0.01f, "tap tempo does not go by the last four taps");
+
+        lev::TapTempo fast, slow;
+        fast.tap (0.0);
+        slow.tap (0.0);
+        check (juce::exactlyEqual (fast.tap (100.0), lev::TapTempo::maxBpm), "fast taps are not held to the top tempo");
+        check (juce::exactlyEqual (slow.tap (1900.0), lev::TapTempo::minBpm), "slow taps are not held to the bottom tempo");
+    }
+
+    // Metronome: every tick starts on the first sample at or after its beat, whatever the block size, without drift.
+    for (const auto& c : { std::pair<double, float> { 48000.0, 120.0f }, { 44100.0, 93.0f }, { 96000.0, 217.5f } })
+    {
+        const double fs = c.first, beat = fs * 60.0 / (double) c.second;
+        const int total = (int) (beat * 40.5);
+        std::vector<float> whole ((size_t) total, 0.0f), pieces ((size_t) total, 0.0f);
+        lev::Metronome a, b;
+        a.prepare (fs);
+        b.prepare (fs);
+        float* channel = whole.data();
+        const int ticks = a.process (&channel, 1, total, c.second);
+        for (int pos = 0, n = 0; pos < total; pos += n)
+        {
+            n = juce::jmin (37 + (pos % 613), total - pos);
+            channel = pieces.data() + pos;
+            b.process (&channel, 1, n, c.second);
+        }
+        check (whole == pieces, "metronome output depends on the block size");
+
+        const auto starts = tickStarts (whole);
+        check (ticks == 41 && (int) starts.size() == 41, "metronome: " + juce::String ((int) starts.size()) + " ticks in 40.5 beats");
+        bool onTime = true;
+        for (size_t k = 0; k < starts.size(); ++k)
+            onTime = onTime && starts[k] == (int) std::ceil ((double) k * beat - 1.0e-6);
+        check (onTime, "metronome ticks are off the beat at " + juce::String (c.second, 1) + " BPM");
+
+        float peak = 0.0f;
+        for (float v : whole)
+            peak = juce::jmax (peak, std::abs (v));
+        check (peak > 0.6f * lev::Metronome::level && peak <= lev::Metronome::level, "metronome tick level is " + juce::String (peak, 3));
+        check (juce::exactlyEqual (whole[(size_t) (0.05 * fs)], 0.0f), "a metronome tick lasts longer than 40 ms");
+    }
+
+    // The plug-in's own tempo: limits, taps, saved with the session, left alone by presets.
+    check (! proc.tempoFromHost(), "a tempo is reported from a host that is not there");
+    proc.setTempo (500.0f);
+    check (juce::exactlyEqual (proc.getTempo(), 300.0f), "tempo is not held to 300");
+    proc.setTempo (10.0f);
+    check (juce::exactlyEqual (proc.getTempo(), 40.0f), "tempo is not held to 40");
+    for (double t : { 10000.0, 10400.0, 10800.0, 11200.0 })
+        proc.tapTempo (t);
+    check (std::abs (proc.getTempo() - 150.0f) < 0.01f, "tapping the plug-in: tempo is " + juce::String (proc.getTempo(), 2));
+
+    proc.setTempo (87.5f);
+    juce::MemoryBlock saved;
+    p.getStateInformation (saved);
+    proc.setTempo (140.0f);
+    p.setCurrentProgram (5);
+    check (juce::exactlyEqual (proc.getTempo(), 140.0f), "a preset changed the tempo");
+    p.setStateInformation (saved.getData(), (int) saved.getSize());
+    check (juce::exactlyEqual (proc.getTempo(), 87.5f), "the tempo is not saved with the session");
+    {
+        auto xml = juce::AudioProcessor::getXmlFromBinary (saved.getData(), (int) saved.getSize());
+        xml->removeAttribute ("tempo");
+        juce::MemoryBlock old;
+        juce::AudioProcessor::copyXmlToBinary (*xml, old);
+        p.setStateInformation (old.getData(), (int) old.getSize());
+        check (juce::exactlyEqual (proc.getTempo(), 120.0f), "a session without a tempo does not get 120");
+    }
+
+    // The delay's note values follow the plug-in's tempo, and the host's as soon as it gives one.
+    p.setCurrentProgram (0);
+    for (auto* id : { "gateOn", "compOn", "punish", "phaserOn", "eqOn", "chorusOn", "reverbOn" })
+        setParam (p, id, 0.0f);
+    setParam (p, "delayOn", 1.0f);      setParam (p, "delaySync", 1.0f);    // quarter notes
+    setParam (p, "delayMix", 1.0f);     setParam (p, "delayFb", 0.0f);      setParam (p, "delayMode", 0.0f);
+    proc.setTempo (100.0f);
+    const float own = echoMs (p);
+    check (std::abs (own - 600.0f) < 12.0f, "quarter-note delay at the plug-in's 100 BPM repeats after " + juce::String (own, 0) + " ms");
+    setParam (p, "delaySync", 3.0f);    // eighth notes
+    const float eighth = echoMs (p);
+    check (std::abs (eighth - 300.0f) < 12.0f, "eighth-note delay at 100 BPM repeats after " + juce::String (eighth, 0) + " ms");
+    setParam (p, "delaySync", 1.0f);
+
+    FixedTempoHost host (150.0);
+    p.setPlayHead (&host);
+    const float hosted = echoMs (p);
+    check (proc.tempoFromHost() && juce::exactlyEqual (proc.getTempo(), 150.0f), "the host's tempo is not taken");
+    check (std::abs (hosted - 400.0f) < 12.0f, "quarter-note delay at the host's 150 BPM repeats after " + juce::String (hosted, 0) + " ms");
+    proc.setTempo (200.0f);
+    proc.tapTempo (20000.0);
+    proc.tapTempo (20250.0);
+    check (juce::exactlyEqual (proc.getTempo(), 150.0f), "the plug-in's tempo overrides the host's");
+    p.setPlayHead (nullptr);
+    run (p, false, 48000.0, 512, 0.1);
+    check (! proc.tempoFromHost() && juce::exactlyEqual (proc.getTempo(), 240.0f), "without a host tempo the plug-in's own is not used");
+    std::cout << "tempo: quarter-note delay repeats after " << juce::roundToInt (own) << " ms at the plug-in's 100 BPM and "
+              << juce::roundToInt (hosted) << " ms at a host's 150 BPM" << std::endl;
+
+    // The click in the plug-in: on the beat from the moment it is switched on, also in standby, and gone when off.
+    {
+        const int block = 512;
+        proc.setTempo (120.0f);
+        p.setCurrentProgram (0);
+        setParam (p, "bypass", 1.0f);
+        p.prepareToPlay (48000.0, block);
+        juce::AudioBuffer<float> buf (2, block);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        auto play = [&] (int blocks)
+        {
+            for (int b = 0; b < blocks; ++b)
+            {
+                buf.clear();
+                p.processBlock (buf, midi);
+                out.insert (out.end(), buf.getReadPointer (1), buf.getReadPointer (1) + block);
+            }
+        };
+        play (10);
+        check (tickStarts (out).empty(), "the metronome sounds without being switched on");
+
+        const auto beatsBefore = proc.beats.load();
+        proc.clickOn = true;
+        const int onAt = (int) out.size();
+        play (150);   // 1.6 s: ticks at 0, 0.5, 1.0 and 1.5 s
+        auto starts = tickStarts (out);
+        check (starts.size() == 4 && starts[0] == onAt && starts[1] == onAt + 24000 && starts[3] == onAt + 72000,
+               "the click in the plug-in is off the beat");
+        check (proc.beats.load() - beatsBefore == 4, "the beat counter does not follow the click");
+
+        // Tapping a tempo lines the click up with the taps: the next tick falls one beat after the last tap.
+        proc.tapTempo (30000.0);
+        proc.tapTempo (30400.0);   // 150 BPM: a beat is 19200 samples
+        const int tappedAt = (int) out.size();
+        play (90);
+        starts = tickStarts (out);
+        check (starts.size() >= 6 && starts[4] == tappedAt + 19200 && starts[5] == tappedAt + 38400, "tapping does not line the click up with the taps");
+
+        proc.clickOn = false;
+        const int offAt = (int) out.size();
+        play (100);
+        bool silent = true;
+        for (size_t i = (size_t) offAt + 1920; i < out.size(); ++i)
+            silent = silent && juce::exactlyEqual (out[i], 0.0f);
+        check (silent, "the metronome keeps sounding after it is switched off");
+        setParam (p, "bypass", 0.0f);
+
+        // With the amp running the click rides on top of the output.
+        proc.clickOn = true;
+        const auto before = proc.beats.load();
+        run (p, false, 48000.0, 512, 1.0);
+        check (proc.beats.load() - before >= 2, "no click while the amp is playing");
+        proc.clickOn = false;
+        check (! proc.clickAvailable(), "the click is offered outside the standalone app");
+    }
+    proc.setTempo (120.0f);
+    p.setCurrentProgram (0);
+}
+
 void userPresetTests (juce::AudioProcessor& p)
 {
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
@@ -969,12 +1214,11 @@ void userPresetTests (juce::AudioProcessor& p)
     setParam (p, "transpose", 12.0f);
     dir.deleteRecursively();
 }
-}
 
-int main (int argc, char** argv)
+// Everything that can be checked by ear's stand-in: audio through the plug-in and its parts.
+void audioChecks (juce::AudioProcessor& processor)
 {
-    juce::ScopedJuceInitialiser_GUI gui;
-    std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
+    auto* p = &processor;
 
     for (int prog = 0; prog < p->getNumPrograms(); ++prog)
     {
@@ -1070,6 +1314,7 @@ int main (int argc, char** argv)
     userPresetTests (*p);
     cabinetTests (*p);
     oldSessionTests (*p);
+    tempoTests (*p);
     suppressorTests();
     overdriveTests();
     phaserTests();
@@ -1114,10 +1359,21 @@ int main (int argc, char** argv)
         check (std::abs (p->getParameters()[i]->getValue() - q->getParameters()[i]->getValue()) < 1.0e-5f,
                "state round trip: " + p->getParameters()[i]->getName (64));
 
-    // Optional UI render.
-    if (argc > 1)
+}
+
+AmpPanel* panelOf (juce::AudioProcessorEditor& editor)
+{
+    for (auto* child : editor.getChildren())
+        if (auto* panel = dynamic_cast<AmpPanel*> (child))
+            return panel;
+    return nullptr;
+}
+
+// Builds the editor, checks how it behaves and saves a picture of every page to `dir`.
+void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
+{
+    auto* p = &processor;
     {
-        const juce::File dir (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
         dir.createDirectory();
         p->setCurrentProgram (0);
         setParam (*p, "os", 2.0f);
@@ -1181,6 +1437,70 @@ int main (int argc, char** argv)
                 p->prepareToPlay (48000.0, 512);
                 juce::Thread::sleep (150);
             }
+        }
+
+        // Tempo controls: no metronome switch inside a host; the delay's TIME rests while it follows the tempo;
+        // a host's tempo is shown and cannot be changed from here.
+        {
+            auto& proc = dynamic_cast<LeviathanProcessor&> (*p);
+            auto* panel = panelOf (*editor);
+            auto* click = panel->findChildWithID ("click");
+            auto* tap = panel->findChildWithID ("tap");
+            auto* box = dynamic_cast<juce::Label*> (panel->findChildWithID ("tempo"));
+            auto* time = panel->findChildWithID ("delayTime");
+            check (click != nullptr && tap != nullptr && box != nullptr && time != nullptr, "tempo controls are missing from the editor");
+            check (! click->isVisible() && tap->isVisible() && box->isVisible(), "the metronome switch shows inside a host");
+
+            setParam (*p, "delaySync", 2.0f);
+            editor->refreshNow();
+            check (! time->isEnabled(), "the delay's TIME knob stays live while the delay follows the tempo");
+            setParam (*p, "delaySync", 0.0f);
+            editor->refreshNow();
+            check (time->isEnabled(), "the delay's TIME knob stays off with the delay set free");
+
+            proc.setTempo (93.5f);
+            play();
+            check (box->isEnabled() && tap->isEnabled() && box->getText() == "93.5", "the tempo box shows " + box->getText() + " for 93.5 BPM");
+            FixedTempoHost host (150.0);
+            p->setPlayHead (&host);
+            play();
+            check (! box->isEnabled() && ! tap->isEnabled() && box->getText() == "150", "a host's tempo is not shown read-only: " + box->getText());
+            p->setPlayHead (nullptr);
+            proc.setTempo (120.0f);
+            play();
+        }
+
+        // The standalone app adds the metronome switch.
+        {
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+            std::unique_ptr<juce::AudioProcessor> app (createPluginFilter());
+            juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+            auto& proc = dynamic_cast<LeviathanProcessor&> (*app);
+            check (proc.clickAvailable(), "the standalone app is not offered the metronome");
+            std::unique_ptr<juce::AudioProcessorEditor> appEditor (app->createEditor());
+            auto* click = dynamic_cast<juce::Button*> (panelOf (*appEditor)->findChildWithID ("click"));
+            check (click != nullptr && click->isVisible() && ! click->getToggleState() && ! proc.clickOn.load(),
+                   "the standalone app's metronome switch is missing or starts switched on");
+            if (click != nullptr)
+                click->setToggleState (true, juce::sendNotificationSync);   // as a click on it does
+            check (proc.clickOn.load(), "the metronome switch does not switch the metronome on");
+
+            app->prepareToPlay (48000.0, 512);
+            juce::Thread::sleep (150);
+            juce::AudioBuffer<float> buf (2, 512);
+            juce::MidiBuffer midi;
+            for (int b = 0; b < 30; ++b)
+            {
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float x = 0.5f * stringTone (110.0, b * 512 + i, 48000.0);
+                    buf.setSample (0, i, x);
+                    buf.setSample (1, i, x);
+                }
+                app->processBlock (buf, midi);
+            }
+            dynamic_cast<LeviathanEditor&> (*appEditor).refreshNow();
+            save (appEditor->createComponentSnapshot (appEditor->getLocalBounds(), true, 2.0f), "standalone.png");
         }
 
         // Tuner over the amp face, reading a low E that is a few cents flat.
@@ -1249,6 +1569,30 @@ int main (int argc, char** argv)
         }
         save (icon, "icon.png");
     }
+}
+}
+
+// Usage: LeviathanSmokeTest [--ui] [folder]
+//   no arguments   the audio checks
+//   folder         the audio checks, then the editor is built, checked and rendered to PNG files in that folder
+//   --ui folder    only the editor part
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    std::unique_ptr<juce::AudioProcessor> p (createPluginFilter());
+
+    juce::StringArray args (argv + 1, argc - 1);
+    const bool uiOnly = args.contains ("--ui");
+    args.removeString ("--ui");
+    if (! uiOnly)
+        audioChecks (*p);
+
+    if (args.isEmpty())
+        check (! uiOnly, "--ui needs a folder for the pictures");
+    else if (juce::Desktop::getInstance().getDisplays().displays.isEmpty())
+        check (false, "no display to build the editor on (on Linux, run under xvfb-run)");
+    else
+        renderUi (*p, juce::File::getCurrentWorkingDirectory().getChildFile (args[0]));
 
     std::cout << (failures == 0 ? "ALL OK" : "FAILURES: " + juce::String (failures)) << std::endl;
     return failures == 0 ? 0 : 1;

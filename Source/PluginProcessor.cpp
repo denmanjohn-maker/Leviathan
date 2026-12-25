@@ -442,6 +442,8 @@ void LeviathanProcessor::prepareToPlay (double newSampleRate, int samplesPerBloc
     delay.prepare ((float) sampleRate);
     chorusWasOn = delayWasOn = false;
     tuner.prepare (sampleRate);
+    click.prepare (sampleRate);
+    clickWasOn = false;
 
     const juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) maxBlock, 2 };
     for (auto& c : cabs)
@@ -544,10 +546,13 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         return;
     ++audioBlocks;
 
+    float tempo = 0.0f;   // stays 0 when the host has none to give (the standalone app, some editors)
     if (auto* head = getPlayHead())
         if (const auto pos = head->getPosition())
             if (const auto bpm = pos->getBpm())
-                hostBpm = (float) juce::jlimit (20.0, 400.0, *bpm);
+                if (*bpm > 0.0)
+                    tempo = (float) juce::jlimit (20.0, 400.0, *bpm);
+    hostTempo = tempo;
 
     if (bypassParam->get())
     {
@@ -558,6 +563,7 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         outputLevel = 0.0f;
         inputLevel = 0.0f;
         meterOut = 0.0f;
+        addClick (buffer, numOut);
         return;
     }
 
@@ -580,6 +586,39 @@ void LeviathanProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             buffer.addFrom (0, offset, work, 1, 0, n);
             buffer.applyGain (0, offset, n, 0.5f);
         }
+    }
+    addClick (buffer, numOut);
+}
+
+// The metronome goes on top of the finished output, past the meters and the tuner's mute.
+void LeviathanProcessor::addClick (juce::AudioBuffer<float>& buffer, int numOut)
+{
+    const bool on = clickOn.load();
+    const bool tapped = clickRestart.exchange (false);   // taken every block, so a tap made earlier cannot act later
+    if (on)
+    {
+        if (! clickWasOn)
+            click.restart (0.0);                      // the first tick lands as the switch goes on
+        else if (tapped)
+            click.restart (1.0);                      // the next tick falls a beat after the last tap
+        beats += (juce::uint32) click.process (buffer.getArrayOfWritePointers(), juce::jmin (numOut, buffer.getNumChannels()),
+                                                buffer.getNumSamples(), getTempo());
+    }
+    clickWasOn = on;
+}
+
+void LeviathanProcessor::setTempo (float bpm)
+{
+    ownTempo = juce::jlimit (lev::TapTempo::minBpm, lev::TapTempo::maxBpm, bpm);
+}
+
+void LeviathanProcessor::tapTempo (double nowMs)
+{
+    const float bpm = taps.tap (nowMs);
+    if (bpm > 0.0f)
+    {
+        setTempo (bpm);
+        clickRestart = true;
     }
 }
 
@@ -803,7 +842,7 @@ void LeviathanProcessor::processChunk (float* const* io, int numIn, int n)
         const int sync = (int) raw ("delaySync");
         dp.mode = (int) raw ("delayMode");
         dp.timeMs = sync == 0 ? lev::Delay::timeFromUnit (raw ("delayTime"))
-                              : 60000.0f / hostBpm.load() * lev::Delay::syncBeats (sync);
+                              : 60000.0f / getTempo() * lev::Delay::syncBeats (sync);
         dp.feedback = raw ("delayFb");        dp.mix = raw ("delayMix");
         dp.tone = raw ("delayTone");
         delay.process (io[0], io[1], n, dp);
@@ -1033,6 +1072,7 @@ void LeviathanProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("irB", userIR[1].getFullPathName(), nullptr);
     state.setProperty ("program", currentProgram, nullptr);
     state.setProperty ("userPreset", currentUserPreset, nullptr);
+    state.setProperty ("tempo", ownTempo.load(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, dest);
 }
@@ -1059,6 +1099,7 @@ void LeviathanProcessor::setStateInformation (const void* data, int size)
 
         currentProgram = juce::jlimit (0, getNumPrograms() - 1, (int) state.getProperty ("program", 0));
         currentUserPreset = state.getProperty ("userPreset").toString();
+        setTempo ((float) (double) state.getProperty ("tempo", 120.0));
         ++presetStamp;
         for (int slot = 0; slot < 2; ++slot)
         {

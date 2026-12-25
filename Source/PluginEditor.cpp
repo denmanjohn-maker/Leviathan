@@ -16,7 +16,7 @@ const juce::Rectangle<int> cabWindow { 85, 76, 830, 150 };    // cabinet page: m
 const juce::Rectangle<int> cabPlate { 85, 238, 830, 146 };
 constexpr int cabGroupX[] = { 95, 621 }, cabGroupW = 284;     // the engraved boxes of cabinets A and B
 const juce::Rectangle<int> barArea { 40, 430, 920, 112 };
-const juce::Rectangle<float> meterInArea { 360.0f, 509.0f, 270.0f, 10.0f }, meterOutArea { 672.0f, 509.0f, 270.0f, 10.0f };
+constexpr float meterRight = 942.0f;   // the level meters run from the last button of the bar's second row to here
 constexpr int eqFaderW = 18, eqFaderY = 142, eqFaderH = 118;
 const juce::Rectangle<int> boardArea { 92, 84, 816, 312 };   // pedals page: window and strip together
 constexpr int pedalW = 196, pedalGap = 8, pedalY = 90, pedalH = 300;
@@ -167,6 +167,76 @@ struct FullScreenButton final : juce::Button
         }
     }
 };
+}
+
+//==============================================================================
+TempoBox::TempoBox()
+{
+    setEditable (false, true, false);   // double-click to type
+    setFont (labelFont (12.0f));
+    setJustificationType (juce::Justification::centred);
+    setColour (juce::Label::textWhenEditingColourId, juce::Colours::white);
+    setColour (juce::Label::backgroundWhenEditingColourId, juce::Colour (0xff101010));
+    setColour (juce::Label::outlineWhenEditingColourId, juce::Colours::transparentBlack);
+    setColour (juce::TextEditor::highlightColourId, juce::Colour (0xff5a5c60));
+    setColour (juce::TextEditor::highlightedTextColourId, juce::Colours::white);
+    setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
+    setText (format (shown), juce::dontSendNotification);
+    onTextChange = [this]
+    {
+        const float typed = getText().retainCharacters ("0123456789.").getFloatValue();
+        setText (format (shown), juce::dontSendNotification);
+        if (typed > 0.0f && onTempo)
+            onTempo (typed);
+    };
+}
+
+juce::String TempoBox::format (float bpm)
+{
+    const float tenths = std::round (bpm * 10.0f) / 10.0f;
+    return juce::String (tenths, std::abs (tenths - std::round (tenths)) < 0.05f ? 0 : 1);
+}
+
+void TempoBox::show (float bpm)
+{
+    if (std::abs (bpm - shown) < 0.005f)
+        return;
+    shown = bpm;
+    if (! isBeingEdited())
+        setText (format (bpm), juce::dontSendNotification);
+}
+
+void TempoBox::paint (juce::Graphics& g)
+{
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    g.setColour (findColour (juce::ComboBox::backgroundColourId));
+    g.fillRoundedRectangle (r, 3.0f);
+    g.setColour (findColour (juce::ComboBox::outlineColourId));
+    g.drawRoundedRectangle (r, 3.0f, 1.0f);
+    if (! isBeingEdited())
+    {
+        g.setColour (findColour (juce::ComboBox::textColourId).withMultipliedAlpha (isEnabled() ? 1.0f : 0.5f));
+        g.setFont (getFont());
+        g.drawText (getText(), getLocalBounds(), juce::Justification::centred);
+    }
+}
+
+void TempoBox::mouseDown (const juce::MouseEvent& e)
+{
+    dragFrom = shown;
+    juce::Label::mouseDown (e);
+}
+
+void TempoBox::mouseDrag (const juce::MouseEvent& e)
+{
+    if (isEnabled() && ! isBeingEdited() && onTempo && std::abs (e.getDistanceFromDragStartY()) > 2)
+        onTempo (std::round (dragFrom - 0.25f * (float) e.getDistanceFromDragStartY()));   // four pixels a beat a minute
+}
+
+void TempoBox::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    if (isEnabled() && ! isBeingEdited() && onTempo && ! juce::approximatelyEqual (wheel.deltaY, 0.0f))
+        onTempo (std::round (shown) + (wheel.deltaY > 0.0f ? 1.0f : -1.0f));
 }
 
 //==============================================================================
@@ -381,6 +451,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     {
         auto& b = channelButtons[(size_t) i];
         b.setButtonText (channelNames[i]);
+        b.setComponentID ("channel" + juce::String (i));
         b.setBounds (203, 299 + i * 21, 48, 19);
         b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnTop : 0) | (i < 2 ? juce::Button::ConnectedOnBottom : 0));
         b.onClick = [this, i]
@@ -416,6 +487,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
         labelled.push_back ({ &micBox, "MICROPHONE", cab, false });
 
         auto& b = irButtons[(size_t) slot];
+        b.setComponentID (a ? "loadIRA" : "loadIRB");
         b.setBounds (x0 + 8, 330, 104, 20);
         b.onClick = [this, slot] { chooseIR (slot); };
         addChildComponent (b);
@@ -488,7 +560,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     foot ("chorusOn", pedals2, 1);
 
     px = pedalX (2);
-    addKnob ("delayTime", "TIME", pedals2, px + 34, 146, 44);
+    delayTimeKnob = &addKnob ("delayTime", "TIME", pedals2, px + 34, 146, 44);
     addKnob ("delayFb", "FEEDBACK", pedals2, px + 118, 146, 44);
     addKnob ("delayMix", "MIX", pedals2, px + 34, 208, 44);
     addKnob ("delayTone", "TONE", pedals2, px + 118, 208, 44);
@@ -508,6 +580,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     rebuildPresetMenu();
     presetBox.onChange = [this] { presetChosen(); };
     presetBox.setBounds (56, 452, 154, 26);
+    presetBox.setComponentID ("presets");
     addAndMakeVisible (presetBox);
 
     static const char* const viewNames[numViews] = { "AMP", "REAR", "CAB", "FX 1", "FX 2" };
@@ -515,6 +588,7 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     {
         auto& b = viewButtons[(size_t) i];
         b.setButtonText (viewNames[i]);
+        b.setComponentID ("view" + juce::String (i));
         b.setBounds (215 + i * 30, 452, 29, 26);
         b.setConnectedEdges ((i > 0 ? juce::Button::ConnectedOnLeft : 0) | (i < numViews - 1 ? juce::Button::ConnectedOnRight : 0));
         b.onClick = [this, i] { setView ((View) i); };
@@ -528,19 +602,44 @@ AmpPanel::AmpPanel (LeviathanProcessor& p) : proc (p)
     addSwitch ("punch", "PUNCH", always, 848, 449);
     addSwitch ("poweramp", "POWER AMP", always, 906, 449);
 
-    // Second row: preset saving, tuner, transpose (the meters are painted beside them)
+    // Second row: preset saving, tuner, transpose, tempo (the meters are painted beside them)
+    saveButton.setComponentID ("save");
     saveButton.setButtonText ("SAVE");
     saveButton.setTooltip ("Save the current settings as a preset");
-    saveButton.setBounds (56, 502, 50, 24);
+    saveButton.setBounds (56, 502, 46, 24);
     saveButton.onClick = [this] { promptSavePreset(); };
     addAndMakeVisible (saveButton);
 
+    tunerButton.setComponentID ("tuner");
     tunerButton.setButtonText ("TUNER");
-    tunerButton.setBounds (112, 502, 62, 24);
+    tunerButton.setBounds (106, 502, 54, 24);
     tunerButton.onClick = [this] { showTuner (! proc.tunerOn.load()); };
     addAndMakeVisible (tunerButton);
 
-    addCombo ("transpose", always, 256, 501, 64).setTooltip ("Shift the guitar by semitones, to try another tuning without retuning");
+    addCombo ("transpose", always, 234, 501, 60).setTooltip ("Shift the guitar by semitones, to try another tuning without retuning");
+
+    tempoBox.setComponentID ("tempo");
+    tempoBox.setBounds (344, 502, 50, 24);
+    tempoBox.onTempo = [this] (float bpm) { proc.setTempo (bpm); tempoBox.show (proc.getTempo()); };
+    addAndMakeVisible (tempoBox);
+
+    tapButton.setComponentID ("tap");
+    tapButton.setButtonText ("TAP");
+    tapButton.setBounds (398, 502, 38, 24);
+    tapButton.setTriggeredOnMouseDown (true);   // the beat is where the finger lands
+    tapButton.onClick = [this] { proc.tapTempo(); tempoBox.show (proc.getTempo()); };
+    addAndMakeVisible (tapButton);
+
+    // The metronome is for playing through the standalone app. A DAW has its own, and this one would end up
+    // in the recording, so there the switch is left out.
+    clickButton.setComponentID ("click");
+    clickButton.setButtonText ("CLICK");
+    clickButton.setBounds (440, 502, 46, 24);
+    clickButton.setClickingTogglesState (true);
+    clickButton.onClick = [this] { proc.clickOn = clickButton.getToggleState(); };
+    clickButton.setToggleState (proc.clickOn.load(), juce::dontSendNotification);
+    addChildComponent (clickButton);
+    clickButton.setVisible (proc.clickAvailable());
 
     lastBlocks = proc.audioBlocks.load();   // nothing has played since the editor opened: the meters start at rest
     setView (front);
@@ -560,6 +659,7 @@ juce::Slider& AmpPanel::addKnob (const char* id, const juce::String& label, View
     s->setBounds (x, y, size, size);
     s->setRotaryParameters (juce::MathConstants<float>::pi * 1.2f, juce::MathConstants<float>::pi * 2.8f, true);
     s->setPopupDisplayEnabled (true, true, this);
+    s->setComponentID (id);
     addChildComponent (s);
     if (isPlateView (v))
         s->getProperties().set ("metal", true);   // legends are engraved in black on the plate
@@ -575,6 +675,7 @@ void AmpPanel::addFader (const juce::String& id, View v, int x, int y, int w, in
     auto* s = knobs.add (new juce::Slider (juce::Slider::LinearVertical, juce::Slider::NoTextBox));
     s->setBounds (x, y, w, h);
     s->setPopupDisplayEnabled (true, true, this);
+    s->setComponentID (id);
     addChildComponent (s);
     knobAtt.add (new APVTS::SliderAttachment (proc.apvts, id, *s));
     s->setDoubleClickReturnValue (true, 0.0);
@@ -674,6 +775,7 @@ juce::ToggleButton& AmpPanel::addSwitch (const char* id, const juce::String& lab
 {
     auto* b = switches.add (new juce::ToggleButton());
     b->setBounds (x, y, 30, 40);
+    b->setComponentID (id);
     addChildComponent (b);
     if (isPlateView (v))
         b->getProperties().set ("metal", true);
@@ -688,6 +790,7 @@ juce::ComboBox& AmpPanel::addCombo (const char* id, View v, int x, int y, int w)
     c->setBounds (x, y, w, 26);
     if (auto* choice = dynamic_cast<juce::AudioParameterChoice*> (proc.apvts.getParameter (id)))
         c->addItemList (choice->choices, 1);
+    c->setComponentID (id);
     addChildComponent (c);
     comboAtt.add (new APVTS::ComboBoxAttachment (proc.apvts, id, *c));
     labelled.push_back ({ c, {}, v, false });
@@ -760,6 +863,22 @@ void AmpPanel::timerCallback()
     meterOut = juce::jmax (out, meterOut * 0.93f);
     clipIn = in >= 1.0f ? 45 : juce::jmax (0, clipIn - 1);
     clipOut = out >= 1.0f ? 45 : juce::jmax (0, clipOut - 1);
+
+    // Tempo: the host's when it has one (then the box only shows it), otherwise the player's own.
+    const bool hostTempo = proc.tempoFromHost();
+    tempoBox.setEnabled (! hostTempo);
+    tapButton.setEnabled (! hostTempo);
+    tempoBox.show (proc.getTempo());
+    delayTimeKnob->setEnabled ((int) proc.apvts.getRawParameterValue ("delaySync")->load() == 0);
+    if (const auto beats = proc.beats.load(); beats != beatsSeen)
+    {
+        beatsSeen = beats;
+        beatFlash = 3;
+    }
+    else if (beatFlash > 0)
+        --beatFlash;
+    if (! proc.clickOn.load())
+        beatFlash = 0;
 
     // A loaded impulse response has its microphone baked in, so that slot's mic controls rest.
     for (int slot = 0; slot < 2; ++slot)
@@ -1534,19 +1653,36 @@ void AmpPanel::drawReductionMeter (juce::Graphics& g, int pedal, float gain) con
     g.drawText ("REDUCTION", meter.translated (0.0f, -12.0f).withHeight (10.0f), juce::Justification::centred);
 }
 
+// The two level meters sit one above the other, to the right of the last button in the bar's second row.
+juce::Rectangle<float> AmpPanel::meterArea (int which) const
+{
+    const float left = (clickButton.isVisible() ? (float) clickButton.getRight() : (float) tapButton.getRight()) + 38.0f;
+    return { left, which == 0 ? 504.0f : 517.0f, meterRight - left, 7.0f };
+}
+
 // Input and output level, -48 dB to +3 dB in 1.5 dB lamps; the last two are the clip lamps.
 void AmpPanel::drawMeters (juce::Graphics& g) const
 {
     g.setFont (labelFont (10.0f));
     g.setColour (panelText);
-    g.drawText ("TRANSPOSE", 180, 502, 72, 24, juce::Justification::centredRight);
-    g.drawText ("IN", 334, 502, 22, 24, juce::Justification::centredRight);
-    g.drawText ("OUT", 638, 502, 30, 24, juce::Justification::centredRight);
+    g.drawText ("TRANSPOSE", 160, 502, 70, 24, juce::Justification::centredRight);
+    g.drawText ("TEMPO", 296, 502, 44, 24, juce::Justification::centredRight);
+
+    if (beatFlash > 0)   // the metronome's beat, on the edge of the tempo box
+    {
+        g.setColour (ember);
+        g.fillEllipse (387.0f, 505.0f, 4.0f, 4.0f);
+    }
 
     const int lamps = 34;
+    g.setFont (labelFont (9.0f));
     for (int m = 0; m < 2; ++m)
     {
-        const auto area = m == 0 ? meterInArea : meterOutArea;
+        const auto area = meterArea (m);
+        g.setColour (panelText);
+        g.drawText (m == 0 ? "IN" : "OUT", juce::Rectangle<float> (area.getX() - 32.0f, area.getY() - 2.0f, 28.0f, area.getHeight() + 4.0f),
+                    juce::Justification::centredRight);
+
         const float db = juce::Decibels::gainToDecibels (m == 0 ? meterIn : meterOut, -100.0f);
         const bool clipped = (m == 0 ? clipIn : clipOut) > 0;
         const float w = area.getWidth() / (float) lamps;

@@ -22,6 +22,25 @@ public:
 };
 
 //==============================================================================
+// The tempo read-out: drag it up or down, roll the wheel over it, or double-click to type a tempo.
+class TempoBox final : public juce::Label
+{
+public:
+    TempoBox();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    void show (float bpm);                       // what to display, unless it is being typed into
+    std::function<void (float)> onTempo;         // the player asked for this tempo
+    static juce::String format (float bpm);
+
+private:
+    float shown = 120.0f, dragFrom = 120.0f;
+};
+
+//==============================================================================
 // The amp itself, drawn at a fixed 1000 x 560 design size and scaled by the editor.
 class AmpPanel final : public juce::Component,
                        private juce::Timer
@@ -71,6 +90,7 @@ private:
     void presetChosen();
     void promptSavePreset();
     void drawMeters (juce::Graphics&) const;
+    juce::Rectangle<float> meterArea (int which) const;   // 0 input, 1 output
     void drawReductionMeter (juce::Graphics&, int pedal, float gain) const;
     void setView (View);
     void timerCallback() override;
@@ -108,7 +128,11 @@ private:
     int presetStamp = -1;
     std::array<juce::TextButton, numViews> viewButtons;
     std::array<juce::TextButton, 3> channelButtons;
-    juce::TextButton saveButton, tunerButton;
+    juce::TextButton saveButton, tunerButton, tapButton, clickButton;
+    TempoBox tempoBox;
+    juce::Slider* delayTimeKnob = nullptr;   // rests while the delay follows the tempo
+    juce::uint32 beatsSeen = 0;
+    int beatFlash = 0;                       // timer ticks the beat lamp stays lit
     std::unique_ptr<juce::Component> tunerDisplay;
     float meterIn = 0.0f, meterOut = 0.0f;   // smoothed, linear
     juce::uint32 lastBlocks = 0;
