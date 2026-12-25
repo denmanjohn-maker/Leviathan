@@ -1147,12 +1147,18 @@ void AmpPanel::rebuildPresetMenu()
     userPresets = LeviathanProcessor::getUserPresetNames();
     presetBox.clear (juce::dontSendNotification);
 
-    juce::String genre;
+    // Programs keep the numbers they were released with, so newer presets sit at the end of the processor's list
+    // whatever their genre. The menu gathers each genre under one heading, in the order the genres first appear.
+    juce::StringArray genres;
     for (int i = 0; i < proc.getNumPrograms(); ++i)
+        genres.addIfNotAlreadyThere (proc.getProgramGenre (i));
+    for (const auto& genre : genres)
     {
-        if (proc.getProgramGenre (i) != genre)
-            presetBox.addSectionHeading ((genre = proc.getProgramGenre (i)).toUpperCase());
-        presetBox.addItem (proc.getProgramName (i), i + 1);
+        if (genre.isNotEmpty())
+            presetBox.addSectionHeading (genre.toUpperCase());
+        for (int i = 0; i < proc.getNumPrograms(); ++i)
+            if (proc.getProgramGenre (i) == genre)
+                presetBox.addItem (proc.getProgramName (i), i + 1);
     }
     if (! userPresets.isEmpty())
     {

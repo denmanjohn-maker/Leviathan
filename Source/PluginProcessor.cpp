@@ -164,6 +164,7 @@ struct Preset
 // Reverb type: 0 Room, 1 Plate, 2 Hall, 3 Cathedral.  phaserPos 0 Pre Amp, 1 Post Cab.
 // Channel: 0 Clean, 1 Crunch, 2 Lead (default).  chorusMode 0 Classic, 1 Tri.  delayMode 0 Digital, 1 Tape, 2 Ping Pong.
 // delaySync 0 Free, 1 1/4, 2 dotted 1/8, 3 1/8, 4 1/8 triplet, 5 1/16.  eq0..eq8 are dB at 62 Hz .. 16 kHz.
+// The order is the program number: never insert or reorder, add at the end (see "Added in 0.2.0" below).
 const std::vector<Preset>& presets()
 {
     static const std::vector<Preset> p {
@@ -197,11 +198,6 @@ const std::vector<Preset>& presets()
         { "Thrash Metal", "Teutonic Saw", 0.0f,       // harsher top, more gain
           { { "punish", 1 }, { "boost", 1 }, { "gain", 6.0f }, { "bass", 5.0f }, { "mid", 4.0f }, { "treble", 8.0f },
             { "presence", 7.5f }, { "tube", 1 }, { "snarl", 0.65f }, { "cabA", 0 }, { "gate", 0.5f } } },
-        { "Thrash Metal", "Cowboy Scoop", -1.0f,       // razor-edged groove scoop carved with the graphic EQ
-          { { "punish", 1 }, { "odVoice", 1 }, { "odDrive", 0.25f }, { "gain", 6.5f }, { "bass", 6.0f }, { "mid", 3.5f },
-            { "treble", 7.0f }, { "presence", 7.0f }, { "feedback", 0.75f }, { "sag", 0.1f }, { "cabA", 2 }, { "gate", 0.55f },
-            { "gateDecay", 0.3f }, { "eqOn", 1 }, { "eq0", 3.0f }, { "eq1", 2.0f }, { "eq3", -4.0f }, { "eq4", -5.0f },
-            { "eq5", 1.0f }, { "eq6", 4.0f }, { "eq7", 2.0f } } },
 
         // --- Metalcore
         { "Metalcore", "Massachusetts Chug", -3.5f,    // boosted, tight, mids present
@@ -257,6 +253,15 @@ const std::vector<Preset>& presets()
             { "cabA", 3 }, { "cabB", 7 }, { "cabMix", 0.4f }, { "gate", 0.1f }, { "gateMode", 1 }, { "phaserOn", 1 },
             { "phaserPos", 1 }, { "phaserStages", 1 }, { "phaserRate", 0.1f }, { "phaserMix", 0.6f }, { "reverbOn", 1 },
             { "reverbType", 2 }, { "reverbMix", 0.3f }, { "reverbDecay", 0.7f } } },
+
+        // --- Added in 0.2.0. A preset's place in this list is its program number, which hosts and saved sessions
+        // refer to, so new presets go here at the end whatever their genre; the preset menu gathers each genre
+        // under one heading.
+        { "Thrash Metal", "Cowboy Scoop", -1.0f,       // razor-edged groove scoop carved with the graphic EQ
+          { { "punish", 1 }, { "odVoice", 1 }, { "odDrive", 0.25f }, { "gain", 6.5f }, { "bass", 6.0f }, { "mid", 3.5f },
+            { "treble", 7.0f }, { "presence", 7.0f }, { "feedback", 0.75f }, { "sag", 0.1f }, { "cabA", 2 }, { "gate", 0.55f },
+            { "gateDecay", 0.3f }, { "eqOn", 1 }, { "eq0", 3.0f }, { "eq1", 2.0f }, { "eq3", -4.0f }, { "eq4", -5.0f },
+            { "eq5", 1.0f }, { "eq6", 4.0f }, { "eq7", 2.0f } } },
         { "Leads & Ambient", "Gothenburg Lead", -6.0f,     // harmonised melodic lead with a dotted echo
           { { "punish", 1 }, { "odDrive", 0.45f }, { "gain", 7.0f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 6.0f },
             { "presence", 5.5f }, { "tube", 1 }, { "sag", 0.4f }, { "cabA", 1 }, { "gate", 0.3f }, { "gateMode", 1 },

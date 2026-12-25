@@ -788,6 +788,44 @@ void versionHintTests (juce::AudioProcessor& p)
     check (found == released.size(), "a parameter released in 0.1.0 is missing");
 }
 
+// Hosts and saved sessions refer to a factory preset by its number, so the presets of 0.1.0 keep theirs and newer
+// ones follow. A session saved with "Modern Djentle" chosen would otherwise open showing another preset's name.
+const juce::StringArray& releasedPrograms()   // the factory presets of 0.1.0, in its order
+{
+    static const juce::StringArray released {
+        "Default", "Northern Frost", "Blizzard Tremolo", "Imperial Night", "Cascadian Haze", "Bay Area Crunch",
+        "Reign Attack", "Rust Precision", "Teutonic Saw", "Massachusetts Chug", "Parkway Breakdown", "Lamb Groove",
+        "Modern Djentle", "Swedish Chainsaw", "Florida Scoop", "Cannibal Grind", "Technical Precision", "Altar Lead",
+        "Singing Solo", "Cathedral Tremolo", "Void Drone" };
+    return released;
+}
+
+void programOrderTests (juce::AudioProcessor& p)
+{
+    const auto& released = releasedPrograms();
+    check (p.getNumPrograms() >= released.size(), "a preset released in 0.1.0 is missing");
+    juce::StringArray names;
+    for (int i = 0; i < p.getNumPrograms(); ++i)
+    {
+        if (i < released.size())
+            check (p.getProgramName (i) == released[i],
+                   "program " + juce::String (i) + " was " + released[i] + " in 0.1.0 and is now " + p.getProgramName (i));
+        check (p.getProgramName (i).isNotEmpty() && ! names.contains (p.getProgramName (i)),
+               "program " + juce::String (i) + " has no name of its own");
+        names.add (p.getProgramName (i));
+    }
+
+    // The number chosen travels with the session.
+    juce::MemoryBlock state;
+    p.setCurrentProgram (12);
+    p.getStateInformation (state);
+    p.setCurrentProgram (0);
+    p.setStateInformation (state.getData(), (int) state.getSize());
+    check (p.getCurrentProgram() == 12 && p.getProgramName (p.getCurrentProgram()) == "Modern Djentle",
+           "a session does not come back with the preset it was saved with");
+    p.setCurrentProgram (0);
+}
+
 //==============================================================================
 // The cabinet generator of 0.1.0, kept as it was: the default mic setup must reproduce it sample for sample.
 juce::AudioBuffer<float> releasedCabIR (int index, double sampleRate)
@@ -1628,6 +1666,7 @@ void audioChecks (juce::AudioProcessor& processor)
     check (quiet.peak < 1.0e-4f, "silence is not silent");
 
     versionHintTests (*p);
+    programOrderTests (*p);
     channelTests();
     compressorTests();
     graphicEqTests();
@@ -1742,6 +1781,53 @@ void aboutTests (LeviathanEditor& editor)
     check (editor.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) && editor.aboutPage() == -1, "Esc does not close the About box");
 }
 
+// The preset menu: every factory preset once, under the one heading of its genre, each entry choosing its own
+// program. (The newer presets follow the released ones in the program list, whatever their genre.)
+void presetMenuTests (LeviathanEditor& editor, juce::AudioProcessor& p)
+{
+    auto& proc = dynamic_cast<LeviathanProcessor&> (p);
+    auto* box = dynamic_cast<juce::ComboBox*> (panelOf (editor)->findChildWithID ("presets"));
+    check (box != nullptr, "the preset menu is missing");
+    if (box == nullptr)
+        return;
+
+    juce::StringArray headings, listed;
+    juce::String heading;
+    bool oneHeadingEach = true, rightPlace = true;
+    for (juce::PopupMenu::MenuItemIterator it (*box->getRootMenu()); it.next();)
+    {
+        const auto& item = it.getItem();
+        if (item.isSectionHeader)
+        {
+            heading = item.text;
+            oneHeadingEach = oneHeadingEach && ! headings.contains (heading);
+            headings.add (heading);
+        }
+        else if (item.itemID >= 1 && item.itemID <= p.getNumPrograms())
+        {
+            const int program = item.itemID - 1;
+            rightPlace = rightPlace && item.text == p.getProgramName (program)
+                         && heading == proc.getProgramGenre (program).toUpperCase();
+            listed.add (item.text);
+        }
+    }
+    check (oneHeadingEach, "a genre has two headings in the preset menu");
+    check (rightPlace, "a preset menu entry sits under the wrong heading or chooses another program");
+    check (listed.size() == p.getNumPrograms(),
+           "the preset menu lists " + juce::String (listed.size()) + " of the " + juce::String (p.getNumPrograms()) + " factory presets");
+    check (listed.indexOf ("Cowboy Scoop") == listed.indexOf ("Teutonic Saw") + 1, "Cowboy Scoop is not listed with the other thrash presets");
+
+    for (int program = 0; program < p.getNumPrograms(); ++program)
+        if (p.getProgramName (program) == "Cowboy Scoop")
+        {
+            box->setSelectedId (program + 1, juce::sendNotificationSync);   // as choosing it in the list does
+            check (p.getCurrentProgram() == program && box->getText() == "Cowboy Scoop",
+                   "choosing Cowboy Scoop in the menu selects " + p.getProgramName (p.getCurrentProgram()) + " and shows " + box->getText());
+        }
+    box->setSelectedId (1, juce::sendNotificationSync);
+    check (p.getCurrentProgram() == 0 && box->getText() == "Default", "choosing Default in the menu does not go back to it");
+}
+
 void tipTests (LeviathanEditor& editor, juce::AudioProcessor& p)
 {
     auto& proc = dynamic_cast<LeviathanProcessor&> (p);
@@ -1831,6 +1917,7 @@ void renderUi (juce::AudioProcessor& processor, const juce::File& dir)
             editor->refreshNow();
         };
 
+        presetMenuTests (*editor, *p);
         tipTests (*editor, *p);
         aboutTests (*editor);
         {

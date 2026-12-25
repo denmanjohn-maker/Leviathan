@@ -244,7 +244,7 @@ response and aliasing, phaser notch count, equaliser bands, chorus, delay times 
 the microphone model and cut filters, the tuner and the transposer, tap tempo and click timing, input
 calibration, user presets, and the loudness and peak level of every factory preset. It also checks that the default microphone reproduces the cabinets of
 0.1.0 sample for sample, that a 0.1.0 session loads with the newer controls at their defaults, and that the
-parameters keep the order Audio Unit hosts saw in 0.1.0.
+parameters and the factory presets keep the order hosts and sessions saw in 0.1.0.
 
 **`notices`** compares `LICENSES/` with the copies in the JUCE checkout the build uses, and fails when JUCE moves
 to a version `THIRD-PARTY-NOTICES.md` does not name.
