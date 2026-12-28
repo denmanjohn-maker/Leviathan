@@ -1,7 +1,10 @@
 # Leviathan
 
-A guitar amplifier plug-in for macOS: Audio Unit, VST®3 and a standalone app, universal for Apple Silicon and
-Intel. A three-channel tube amp voiced for metal, eight pedals, two miked cabinets with an impulse-response
+**The guitar plug in from hell!!**
+
+A guitar amplifier plug-in for macOS, built for extreme metal guitar players: death metal, black metal, thrash
+and everything else tuned low and played hard. Audio Unit, VST®3 and a standalone app, universal for Apple
+Silicon and Intel. A three-channel tube amp, eight pedals, two miked cabinets with an impulse-response
 loader, a tuner and 26 presets.
 
 Leviathan is free software under the [GNU Affero General Public License](#license), built with
