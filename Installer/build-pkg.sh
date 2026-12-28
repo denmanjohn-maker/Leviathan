@@ -1,7 +1,13 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Leviathan Audio
+#
 # Builds the macOS installer: one .pkg with three optional components (AU, VST3, standalone app).
 #
 #   Installer/build-pkg.sh [artefacts-dir] [output-dir]
+#
+# The pages it shows are in Installer/resources. LICENSE.txt there has the words of the repository's LICENSE
+# with each paragraph on one line, because the Installer wraps text itself (`ctest` checks the two agree).
 #
 # Unsigned by default. Signing and notarization switch on when these are set in the environment:
 #   DEVELOPER_ID_APPLICATION   "Developer ID Application: Name (TEAMID)"  signs the three bundles

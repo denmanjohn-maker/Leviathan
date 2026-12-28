@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Leviathan Audio
 cmake_minimum_required(VERSION 3.22)
-project(Leviathan VERSION 0.1.0 LANGUAGES C CXX)
+project(Leviathan VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -8,6 +10,8 @@ set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")
 
 # JUCE is fetched at configure time. To use a local checkout instead:
 #   cmake -B build -DFETCHCONTENT_SOURCE_DIR_JUCE=/path/to/JUCE
+# THIRD-PARTY-NOTICES.md and LICENSES/ are written against this JUCE version; when it changes, the
+# `notices` test (Tests/CheckNotices.cmake) says what to look at again.
 include(FetchContent)
 FetchContent_Declare(JUCE
     GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -24,6 +28,8 @@ endif()
 juce_add_plugin(Leviathan
     PRODUCT_NAME "Leviathan"
     COMPANY_NAME "Leviathan Audio"
+    COMPANY_COPYRIGHT "Copyright (C) 2026 Leviathan Audio"
+    COMPANY_WEBSITE "https://github.com/denmanjohn-maker/Leviathan"   # where the source code is; the About box links to it
     BUNDLE_ID "com.leviathanaudio.leviathan"
     PLUGIN_MANUFACTURER_CODE Lvth
     PLUGIN_CODE Lvt1
@@ -39,7 +45,22 @@ juce_add_plugin(Leviathan
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
 juce_add_binary_data(LeviathanAssets SOURCES
-    Resources/UnifrakturMaguntia-Book.ttf)   # title typeface, SIL Open Font License (see Resources/UnifrakturMaguntia-OFL.txt)
+    Resources/UnifrakturMaguntia-Book.ttf   # title typeface, SIL Open Font License
+    # The license and the credits, read in the About box: every copy of the plug-in carries them.
+    LICENSE
+    THIRD-PARTY-NOTICES.md
+    LICENSES/GPL-3.0.txt
+    LICENSES/VST3-SDK-BSD.txt
+    LICENSES/Apache-2.0.txt
+    LICENSES/FLAC.txt
+    LICENSES/Ogg-Vorbis.txt
+    LICENSES/zlib.txt
+    LICENSES/libpng.txt
+    LICENSES/IJG-JPEG.txt
+    LICENSES/HarfBuzz.txt
+    LICENSES/HarfBuzz-ucd.txt
+    LICENSES/Unicode.txt
+    Resources/UnifrakturMaguntia-OFL.txt)
 set_target_properties(LeviathanAssets PROPERTIES POSITION_INDEPENDENT_CODE TRUE)
 
 target_sources(Leviathan PRIVATE
@@ -69,4 +90,6 @@ if(LEVIATHAN_BUILD_TESTS)
     target_link_libraries(LeviathanSmokeTest PRIVATE Leviathan juce::juce_audio_utils juce::juce_dsp)
     enable_testing()
     add_test(NAME smoke COMMAND LeviathanSmokeTest)
+    add_test(NAME notices COMMAND ${CMAKE_COMMAND} -DREPO=${CMAKE_CURRENT_SOURCE_DIR} -DJUCE=${juce_SOURCE_DIR}
+                                  -P ${CMAKE_CURRENT_SOURCE_DIR}/Tests/CheckNotices.cmake)
 endif()

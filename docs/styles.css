@@ -1,0 +1,469 @@
+/* Leviathan web page. Tokens and components are described in DESIGN.md. */
+
+@font-face {
+  font-family: "Unifraktur";
+  src: url("fonts/UnifrakturMaguntia-Book.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Barlow Condensed";
+  src: url("fonts/barlow-condensed-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: swap;
+}
+
+:root {
+  --tolex: #0e0e0f;
+  --ink: #161618;
+  --raised: #1d1d20;
+  --line: #2c2d31;
+  --line-strong: #43454b;
+  --bone: #ecebe6;
+  --silver: #c9ccd2;
+  --ash: #9a9da4;
+  --blood: #e01212;
+  --blood-deep: #b80d0d;
+  --ember: #ff6b5e;
+  --glow: 255, 42, 26;
+  --steel-hi: #f2f3f5;
+  --steel: #b9bcc2;
+  --steel-lo: #9a9da3;
+
+  --display: "Unifraktur", "UnifrakturMaguntia", "Old English Text MT", Georgia, serif;
+  --label: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", Arial, sans-serif;
+  --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 24px; --s6: 32px; --s7: 48px; --s8: 64px; --s9: 96px;
+  --section: clamp(64px, 10vw, 128px);
+  --width: 1120px;
+  --gutter: 20px;
+  --bar: 60px;
+  --dusk: clamp(56px, 7vw, 96px);   /* how far the page takes to go black around the amp */
+
+  --shadow: 0 30px 70px rgba(0, 0, 0, 0.7), 0 2px 0 rgba(255, 255, 255, 0.04) inset;
+  --steel-face:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 45%, rgba(0, 0, 0, 0.14)),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.1) 0 1px, rgba(0, 0, 0, 0.05) 1px 2px, rgba(255, 255, 255, 0) 2px 3px),
+    linear-gradient(90deg, #a6a9af, #dcdee2 18%, #babdc3 50%, #e2e4e8 82%, #a6a9af);
+  --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .075 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--bar) + 16px);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--tolex) var(--noise);
+  color: var(--silver);
+  font: 17px/1.6 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+
+img { display: block; max-width: 100%; height: auto; }
+h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
+ul, ol { padding: 0; list-style: none; }
+strong { color: var(--bone); font-weight: 600; }
+code { font: 0.92em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--bone); }
+
+a { color: var(--silver); text-underline-offset: 3px; text-decoration-thickness: 1px; transition: color 150ms; }
+a:hover { color: var(--bone); }
+:focus-visible { outline: 2px solid var(--bone); outline-offset: 3px; border-radius: 2px; }
+
+.wrap { width: min(100% - 2 * var(--gutter), var(--width)); margin-inline: auto; }
+.wrap--narrow { width: min(100% - 2 * var(--gutter), 760px); }
+
+.skip {
+  position: absolute; left: var(--gutter); top: -80px; z-index: 20;
+  padding: 10px 16px; background: var(--bone); color: var(--ink); font: 600 16px/1 var(--label);
+  letter-spacing: 0.08em; text-transform: uppercase; text-decoration: none;
+}
+.skip:focus { top: 12px; }
+
+.visually-hidden {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+
+/* ---------------------------------------------------------------- Type */
+
+.eyebrow {
+  color: var(--ember);
+  font: 600 15px/1.3 var(--label);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.title {
+  margin: var(--s2) 0 var(--s4);
+  color: var(--bone);
+  font: 400 clamp(40px, 6.2vw, 68px)/1.05 var(--display);
+  text-shadow: 0 2px 0 #000;
+}
+
+.intro { max-width: 64ch; font-size: 18px; }
+.note { margin-top: var(--s6); color: var(--ash); font-size: 15px; }
+.fine { color: var(--ash); font-size: 14px; line-height: 1.5; }
+.lead { font-size: clamp(18px, 2.2vw, 21px); line-height: 1.5; }
+
+.logo {
+  color: var(--bone);
+  font: 400 clamp(76px, 17vw, 176px)/0.95 var(--display);
+  filter: drop-shadow(0 3px 0 #000) drop-shadow(0 18px 30px rgba(0, 0, 0, 0.75));
+}
+
+/* The chrome of the amp's own logo: a product mark, so the one place a gradient fills type. */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .logo {
+    background: linear-gradient(180deg, #ffffff 8%, #d9dbe0 34%, #8d9097 54%, #e9eaee 70%, #b4b7bd 96%);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    color: transparent;
+  }
+}
+
+/* ---------------------------------------------------------------- Buttons */
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 52px; padding: 0 28px;
+  border-radius: 2px;
+  font: 600 18px/1 var(--label);
+  letter-spacing: 0.12em; text-transform: uppercase; text-decoration: none;
+  transition: box-shadow 150ms, background-color 150ms, filter 150ms;
+}
+
+.button--primary {
+  background: var(--blood);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(255, 120, 105, 0.5) inset, 0 10px 34px rgba(var(--glow), 0.34);
+}
+.button--primary:hover { color: #fff; box-shadow: 0 0 0 1px rgba(255, 160, 150, 0.8) inset, 0 10px 44px rgba(var(--glow), 0.62); }
+.button--primary:active { background: var(--blood-deep); }
+
+.button--steel {
+  background: var(--steel-face);
+  color: var(--ink);
+  border: 1px solid #5d6066;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+.button--steel:hover { color: #000; filter: brightness(1.07); }
+.button--steel:active { filter: brightness(0.94); }
+
+.button--small { min-height: 38px; padding: 0 16px; font-size: 16px; }
+
+.quiet { font-size: 16px; }
+
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4) var(--s5); margin-top: var(--s6); }
+
+/* ---------------------------------------------------------------- Bar */
+
+.bar {
+  position: sticky; top: 0; z-index: 10;
+  background: var(--ink);
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: 0 1px 0 #000, 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.bar__inner {
+  display: flex; align-items: center; gap: var(--s5);
+  width: min(100% - 2 * var(--gutter), var(--width)); min-height: var(--bar); margin-inline: auto;
+}
+
+.wordmark { display: inline-flex; align-items: center; gap: 10px; color: var(--bone); text-decoration: none; }
+.wordmark__name { font: 400 28px/1 var(--display); padding-bottom: 2px; }
+
+/* The inverted crosses that flank the name in the plug-in's own bar. */
+.cross { position: relative; display: inline-block; width: 9px; height: 17px; }
+.cross::before, .cross::after { content: ""; position: absolute; background: var(--silver); }
+.cross::before { left: 4px; top: 0; width: 1.5px; height: 100%; }
+.cross::after { left: 0; top: 11px; width: 100%; height: 1.5px; }
+
+.bar__nav { margin-inline: auto; }
+.bar__nav ul { display: flex; gap: 3px; }
+.bar__nav a {
+  display: block; padding: 7px 12px;
+  background: #101011; border: 1px solid var(--line-strong); border-radius: 4px;
+  color: var(--silver); font: 600 15px/1 var(--label); letter-spacing: 0.1em; text-transform: uppercase; text-decoration: none;
+  transition: background-color 150ms, color 150ms;
+}
+.bar__nav a:hover { background: #55585e; color: #fff; }
+
+@media (max-width: 899px) {
+  .bar__nav { display: none; }
+  .bar__inner { justify-content: space-between; }
+}
+
+/* ---------------------------------------------------------------- Hero */
+
+.hero { padding: clamp(48px, 8vw, 96px) 0 var(--dusk); text-align: center; overflow: hidden; }
+.hero .lead { max-width: 46ch; margin: var(--s5) auto 0; }
+.hero .actions { justify-content: center; }
+.hero .fine { margin-top: var(--s5); }
+.hero .logo { margin-top: var(--s4); }
+
+/* The amp stands on a stage: the page goes to black across its whole width, and comes back below it. */
+.stage {
+  position: relative; isolation: isolate;
+  width: min(100% - 2 * var(--gutter), var(--width)); margin: calc(var(--dusk) + 8px) auto 0;
+}
+.stage::before {
+  content: ""; position: absolute; z-index: -2; left: 50%; top: calc(-1 * var(--dusk)); bottom: calc(-1 * var(--dusk));
+  width: 100vw; transform: translateX(-50%);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0), #000 var(--dusk), #000 calc(100% - var(--dusk)), rgba(0, 0, 0, 0));
+}
+
+/* Valve glow on the floor under it. */
+.stage::after {
+  content: ""; position: absolute; z-index: -1; left: 2%; right: 2%; bottom: -13%; height: 36%;
+  background: radial-gradient(closest-side, rgba(var(--glow), 0.6), rgba(var(--glow), 0));
+  filter: blur(28px);
+}
+
+.shot--hero, .shot--hero:focus-visible { border-radius: 0; }
+.shot--hero { box-shadow: none; background: none; overflow: visible; }
+
+.shot { display: block; border-radius: 6px; overflow: hidden; box-shadow: var(--shadow); background: #000; }
+.shot img { width: 100%; }
+.shot:focus-visible { outline-offset: 4px; border-radius: 6px; }
+
+/* ---------------------------------------------------------------- Faceplate */
+
+.facts { padding-top: 0; }
+
+.plate {
+  position: relative;
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px;
+  padding: 26px 30px 30px;
+  background: var(--steel-face);
+  border: 1px solid #6b6e74; border-radius: 3px;
+  box-shadow: 0 1px 0 #fff inset, 0 -1px 0 rgba(0, 0, 0, 0.3) inset, 0 26px 50px rgba(0, 0, 0, 0.65);
+  color: var(--ink);
+}
+
+/* Four screws. */
+.plate::before {
+  content: ""; position: absolute; inset: 7px; pointer-events: none;
+  background:
+    radial-gradient(circle at 5px 5px, #54575d 0 2.2px, #d9dbdf 2.6px 4.2px, rgba(0, 0, 0, 0) 4.8px) top left / 10px 10px no-repeat,
+    radial-gradient(circle at 5px 5px, #54575d 0 2.2px, #d9dbdf 2.6px 4.2px, rgba(0, 0, 0, 0) 4.8px) top right / 10px 10px no-repeat,
+    radial-gradient(circle at 5px 5px, #54575d 0 2.2px, #d9dbdf 2.6px 4.2px, rgba(0, 0, 0, 0) 4.8px) bottom left / 10px 10px no-repeat,
+    radial-gradient(circle at 5px 5px, #54575d 0 2.2px, #d9dbdf 2.6px 4.2px, rgba(0, 0, 0, 0) 4.8px) bottom right / 10px 10px no-repeat;
+}
+
+.plate li {
+  position: relative;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 12px 10px 20px;
+  border: 1px solid rgba(22, 22, 24, 0.6); border-radius: 4px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.6), 0 1px 0 rgba(255, 255, 255, 0.5) inset;
+  text-align: center;
+}
+
+.plate__figure { font: 600 54px/1 var(--label); letter-spacing: 0.01em; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6); }
+.plate__note { margin-top: 4px; font-size: 14px; line-height: 1.3; }
+
+/* The legend sits on the frame, as the groups on the amp's panel are lettered. */
+.plate__legend {
+  position: absolute; left: 50%; bottom: -8px; transform: translateX(-50%);
+  padding: 0 8px; background: #c3c6cb; white-space: nowrap;
+  font: 600 13px/16px var(--label); letter-spacing: 0.14em; text-transform: uppercase;
+}
+
+@media (max-width: 859px) {
+  .plate { grid-template-columns: repeat(6, 1fr); gap: 20px 12px; padding: 24px 18px 28px; }
+  .plate li { grid-column: span 2; }
+  .plate li:nth-child(4), .plate li:nth-child(5) { grid-column: span 3; }
+}
+
+@media (max-width: 519px) {
+  .plate li { grid-column: span 3; }
+  .plate li:nth-child(5) { grid-column: span 6; }
+  .plate__figure { font-size: 44px; }
+}
+
+/* ---------------------------------------------------------------- Sections */
+
+.section { padding-top: var(--section); }
+
+/* ---------------------------------------------------------------- Tour */
+
+.tour { margin-top: var(--s7); }
+
+.panel + .panel { margin-top: var(--s8); }
+.panel__title { margin-bottom: var(--s4); color: var(--bone); font: 600 20px/1.2 var(--label); letter-spacing: 0.14em; text-transform: uppercase; }
+.panel__text { display: grid; gap: var(--s4) var(--s7); margin-top: var(--s5); }
+.panel__text ul { display: grid; gap: 6px; }
+.panel__text li { position: relative; padding-left: 18px; }
+.panel__text li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 7px; height: 7px; border-radius: 50%; background: var(--blood); box-shadow: 0 0 8px rgba(var(--glow), 0.8); }
+
+@media (min-width: 860px) {
+  .panel__text { grid-template-columns: 1fr 1fr; }
+  .panel__text > :only-child { grid-column: 1 / -1; max-width: 64ch; }
+}
+
+/* With the script running the panels become tabs, lettered like the plug-in's own. */
+.tabs { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: var(--s5); }
+.tabs button {
+  min-height: 44px; padding: 0 18px;
+  background: #101011; border: 1px solid var(--line-strong); border-radius: 4px;
+  color: var(--silver); font: 600 17px/1 var(--label); letter-spacing: 0.1em; text-transform: uppercase;
+  cursor: pointer; transition: background-color 150ms, color 150ms;
+}
+.tabs button:hover { color: #fff; border-color: #6b6e74; }
+.tabs button[aria-selected="true"] { background: #55585e; border-color: #77797f; color: #fff; }
+.is-tabbed .panel + .panel { margin-top: 0; }
+.is-tabbed .panel[hidden] { display: none; }
+
+/* ---------------------------------------------------------------- Chain */
+
+.chain { display: grid; gap: 34px; margin-top: var(--s7); }
+
+.chain__group {
+  position: relative;
+  padding: 20px 20px 10px;
+  background: var(--raised); border: 1px solid var(--line); border-top: 2px solid var(--line-strong); border-radius: 6px;
+}
+.chain__group--amp { border-top-color: var(--blood); box-shadow: 0 -10px 30px -12px rgba(var(--glow), 0.5); }
+
+.chain__group h3 { color: var(--bone); font: 600 18px/1.2 var(--label); letter-spacing: 0.14em; text-transform: uppercase; }
+.chain__group ol { margin-top: var(--s3); }
+.chain__group li { padding: 10px 0; border-top: 1px solid var(--line); color: var(--silver); font-size: 16px; line-height: 1.35; }
+.chain__group small { display: block; color: var(--ash); font-size: 14px; }
+
+/* The lead from one group to the next. */
+.chain__group:not(:last-child)::after {
+  content: ""; position: absolute; left: 50%; bottom: -24px; width: 10px; height: 10px; margin-left: -5px;
+  border-right: 2px solid var(--ash); border-bottom: 2px solid var(--ash); transform: rotate(45deg);
+}
+
+@media (min-width: 860px) {
+  .chain { grid-template-columns: repeat(4, 1fr); }
+  .chain__group:not(:last-child)::after { left: auto; right: -23px; top: 50%; bottom: auto; margin: -5px 0 0; transform: rotate(-45deg); }
+}
+
+/* ---------------------------------------------------------------- Pedalboard */
+
+.board { display: grid; gap: var(--s4); margin-top: var(--s7); }
+
+.pedal {
+  position: relative;
+  padding: 22px 22px 92px;
+  background:
+    repeating-linear-gradient(97deg, rgba(255, 255, 255, 0.045) 0 2px, rgba(255, 255, 255, 0) 2px 11px),
+    repeating-linear-gradient(84deg, rgba(255, 255, 255, 0.03) 0 1px, rgba(255, 255, 255, 0) 1px 17px),
+    linear-gradient(180deg, #19191b, #0c0c0d);
+  border: 1px solid #45474c; border-radius: 10px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 20px 40px rgba(0, 0, 0, 0.6);
+}
+
+.pedal h3 { color: #d7d9dd; font: 400 34px/1.1 var(--display); text-shadow: 0 2px 0 #000; }
+.pedal p { margin-top: var(--s3); font-size: 15.5px; line-height: 1.5; }
+
+/* Footswitch and lamp. The suppressor's is lit, as it is when the plug-in opens. */
+.pedal::after {
+  content: ""; position: absolute; left: 50%; bottom: 20px; width: 40px; height: 40px; margin-left: -20px; border-radius: 50%;
+  background: radial-gradient(circle at 50% 38%, #fafafa 0 22%, #b9bcc2 46%, #6b6e74 72%, #2a2b2e 100%);
+  box-shadow: 0 0 0 3px #1f2023, 0 0 0 4px #4a4c51, 0 6px 12px rgba(0, 0, 0, 0.7);
+}
+.pedal::before {
+  content: ""; position: absolute; left: 50%; bottom: 72px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%;
+  background: #3a1513; box-shadow: 0 0 0 1px #000;
+  transition: background-color 150ms, box-shadow 150ms;
+}
+.pedal:first-child::before, .pedal:hover::before { background: #ff3b2c; box-shadow: 0 0 0 1px #000, 0 0 12px 2px rgba(var(--glow), 0.85); }
+
+@media (min-width: 560px) { .board { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1000px) { .board { grid-template-columns: repeat(4, 1fr); } }
+
+/* ---------------------------------------------------------------- Presets */
+
+.genres { display: grid; gap: var(--s7) var(--s6); margin-top: var(--s7); }
+
+.genre h3 {
+  padding-bottom: 10px; border-bottom: 1px solid var(--line-strong);
+  color: var(--ember); font: 600 16px/1.2 var(--label); letter-spacing: 0.16em; text-transform: uppercase;
+}
+.genre li { display: flex; flex-direction: column; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.genre strong { font-size: 17px; line-height: 1.3; }
+.genre span { color: var(--ash); font-size: 15px; line-height: 1.4; }
+
+@media (min-width: 600px) { .genres { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 960px) { .genres { grid-template-columns: repeat(3, 1fr); } }
+
+/* ---------------------------------------------------------------- Details */
+
+.details { display: grid; gap: var(--s6) var(--s7); margin-top: var(--s7); }
+.details > div { padding-top: var(--s4); border-top: 1px solid var(--line-strong); }
+.details dt { color: var(--bone); font: 600 20px/1.25 var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
+.details dd { margin-top: var(--s2); font-size: 16px; }
+
+@media (min-width: 700px) { .details { grid-template-columns: repeat(2, 1fr); } }
+@media (min-width: 1000px) { .details { grid-template-columns: repeat(3, 1fr); } }
+
+/* ---------------------------------------------------------------- Install */
+
+.steps { display: grid; gap: var(--s6); margin-top: var(--s7); counter-reset: step; }
+.steps li { position: relative; padding: 4px 0 0 76px; min-height: 72px; counter-increment: step; }
+.steps li::before {
+  content: counter(step); position: absolute; left: 0; top: -8px; width: 60px;
+  color: var(--blood); font: 400 76px/1 var(--display); text-align: center; text-shadow: 0 0 26px rgba(var(--glow), 0.5);
+}
+.steps h3 { color: var(--bone); font: 600 21px/1.25 var(--label); letter-spacing: 0.06em; text-transform: uppercase; }
+.steps p { margin-top: 6px; font-size: 16px; }
+#install .fine { margin-top: var(--s5); max-width: 70ch; }
+
+@media (min-width: 900px) { .steps { grid-template-columns: repeat(3, 1fr); gap: var(--s7); } }
+
+/* ---------------------------------------------------------------- Questions */
+
+details { border-bottom: 1px solid var(--line-strong); }
+details:first-of-type { margin-top: var(--s6); border-top: 1px solid var(--line-strong); }
+
+summary {
+  position: relative; display: block; padding: 20px 44px 20px 0;
+  color: var(--bone); font-size: 19px; line-height: 1.35; font-weight: 600; cursor: pointer; list-style: none;
+}
+summary::-webkit-details-marker { display: none; }
+summary::before, summary::after {
+  content: ""; position: absolute; right: 6px; top: 50%; width: 16px; height: 2px; margin-top: -1px; background: var(--ember);
+  transition: transform 150ms;
+}
+summary::after { transform: rotate(90deg); }
+details[open] summary::after { transform: rotate(0deg); }
+summary:hover { color: #fff; }
+details p { padding: 0 44px 22px 0; }
+
+/* ---------------------------------------------------------------- Closing */
+
+.closing { position: relative; padding: var(--section) 0; text-align: center; overflow: hidden; }
+.closing::before {
+  content: ""; position: absolute; left: 50%; top: 50%; width: min(900px, 120vw); height: 420px; z-index: -1;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(closest-side, rgba(var(--glow), 0.2), rgba(var(--glow), 0));
+}
+.logo--closing { font-size: clamp(52px, 10vw, 112px); line-height: 1.05; }
+.closing .lead { max-width: 42ch; margin: var(--s5) auto 0; }
+.closing .actions { justify-content: center; }
+
+/* ---------------------------------------------------------------- Foot */
+
+.foot { padding: var(--s8) 0 var(--s9); border-top: 1px solid var(--line-strong); color: var(--ash); font-size: 14px; line-height: 1.6; }
+.foot p { max-width: 86ch; margin-top: var(--s3); }
+.foot__links { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin-bottom: var(--s5); }
+.foot__links a { color: var(--silver); font: 600 16px/1.9 var(--label); letter-spacing: 0.12em; text-transform: uppercase; text-decoration: none; }
+.foot__links a:hover { color: #fff; text-decoration: underline; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition: none !important; }
+}

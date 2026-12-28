@@ -1,8 +1,8 @@
 name: Release
 
-# Push a tag like v0.1.0 (matching the version in CMakeLists.txt) to build the installer and publish
-# it as a GitHub Release. The installer is signed and notarized when the signing secrets exist,
-# and unsigned otherwise:
+# Push a tag like v1.0.0 (matching the version in CMakeLists.txt) to build the installer and publish
+# it as a GitHub Release, with that version's section of CHANGELOG.md as its notes. The installer is
+# signed and notarized when the signing secrets exist, and unsigned otherwise:
 #   MACOS_CERTIFICATES_P12       base64 of a .p12 holding the Developer ID Application and Installer certificates
 #   MACOS_CERTIFICATES_PASSWORD  the .p12 password
 #   NOTARY_KEY_P8                base64 of an App Store Connect API key (.p8)
@@ -81,5 +81,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp Installer/uninstall.command build/installer/Leviathan-uninstall.command
+          # The notes: this version's section of CHANGELOG.md, then the license paragraph. GitHub adds the merged
+          # pull requests and a link to the full comparison after them.
+          notes="$RUNNER_TEMP/release-notes.md"
+          awk -v v="${GITHUB_REF_NAME#v}" '/^## / { on = ($0 == "## " v) } on && !/^## / { print }' CHANGELOG.md | sed -e '/./,$!d' > "$notes"
+          [ -s "$notes" ] || echo "::warning::CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"
+          printf '\n---\n\n%s\n' "Leviathan is free software under the GNU Affero General Public License, version 3 or later: see LICENSE and THIRD-PARTY-NOTICES.md. The source code of this release is the 'Source code' archive below. It builds with the JUCE version named in CMakeLists.txt, which the build fetches from https://github.com/juce-framework/JUCE." >> "$notes"
           gh release create "$GITHUB_REF_NAME" build/installer/*.pkg build/installer/Leviathan-uninstall.command \
-            --title "Leviathan ${GITHUB_REF_NAME#v}" --generate-notes
+            --title "Leviathan ${GITHUB_REF_NAME#v}" --generate-notes --notes "$(cat "$notes")"

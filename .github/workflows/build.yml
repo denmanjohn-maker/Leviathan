@@ -25,6 +25,18 @@ jobs:
       - name: Smoke test
         run: ctest --test-dir build -C Release --output-on-failure
 
+      # Builds the editor, checks how it behaves and draws every page, so the UI code runs on macOS too.
+      - name: Render the editor
+        working-directory: build
+        run: ./LeviathanSmokeTest_artefacts/Release/LeviathanSmokeTest --ui shots
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Leviathan-screenshots
+          path: build/shots/*.png
+          if-no-files-found: warn
+
       - name: Build installer (unsigned)
         run: Installer/build-pkg.sh
 

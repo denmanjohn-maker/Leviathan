@@ -2,6 +2,7 @@
 <installer-gui-script minSpecVersion="2">
     <title>Leviathan</title>
     <welcome file="welcome.html" mime-type="text/html"/>
+    <license file="LICENSE.txt" mime-type="text/plain"/>
     <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <volume-check>
